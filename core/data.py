@@ -40,3 +40,126 @@ def fundamentals(ticker: str, max_age_h=24) -> dict:
     json.dump(keep, open(path, "w"))
     time.sleep(1.0)
     return keep
+
+
+# ---- point-in-time fundamentals (SEC EDGAR, free, no key) ------------------
+# EDGAR companyfacts gives every XBRL fact with its filing date, so a
+# backtest at date T can use only facts filed <= T. This fixes the known
+# "fixed fundamental score 70" backtest limitation for US names.
+EDGAR_UA = {"User-Agent": "trading-systems research hjadoun9@gmail.com",
+            "Accept-Encoding": "gzip"}
+_TICKER_CIK = None
+
+def _edgar_get(url):
+    import gzip
+    req = urllib.request.Request(url, headers=EDGAR_UA)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        raw = r.read()
+        if r.headers.get("Content-Encoding") == "gzip":
+            raw = gzip.decompress(raw)
+        return json.loads(raw)
+
+def cik_for(ticker: str):
+    global _TICKER_CIK
+    path = os.path.join(CACHE, "edgar_tickers.json")
+    if _TICKER_CIK is None:
+        if os.path.exists(path) and time.time()-os.path.getmtime(path) < 7*86400:
+            _TICKER_CIK = json.load(open(path))
+        else:
+            raw = _edgar_get("https://www.sec.gov/files/company_tickers.json")
+            _TICKER_CIK = {v["ticker"]: v["cik_str"] for v in raw.values()}
+            json.dump(_TICKER_CIK, open(path, "w"))
+    return _TICKER_CIK.get(ticker.upper().replace("-", ".")) or \
+        _TICKER_CIK.get(ticker.upper())
+
+def edgar_facts(ticker: str, max_age_h=24*7) -> dict:
+    """Raw companyfacts JSON, disk-cached a week (filings are quarterly)."""
+    path = os.path.join(CACHE, f"edgar_{ticker.replace('-','_')}.json")
+    if os.path.exists(path) and time.time()-os.path.getmtime(path) < max_age_h*3600:
+        return json.load(open(path))
+    cik = cik_for(ticker)
+    if not cik:
+        raise ValueError(f"no CIK for {ticker}")
+    data = _edgar_get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json")
+    json.dump(data, open(path, "w")); time.sleep(0.5)  # EDGAR fair-use
+    return data
+
+def _pit_rows(facts, concept, as_of):
+    units = facts.get("facts", {}).get("us-gaap", {}).get(concept, {}) \
+                 .get("units", {})
+    return [r for rows in units.values() for r in rows
+            if r.get("filed", "9999") <= as_of and r.get("form") in ("10-K", "10-Q")]
+
+def _pit_value(facts, concept, as_of):
+    """Latest value filed on/before as_of. Annual (10-K, FY) preferred so
+    ratios never mix a quarter's numerator with a year's denominator."""
+    rows = _pit_rows(facts, concept, as_of)
+    annual = [r for r in rows if r.get("fp") == "FY"]
+    pool = annual or rows
+    if not pool:
+        return None
+    return max(pool, key=lambda r: (r.get("end", ""), r["filed"]))["val"]
+
+def fundamentals_as_of(ticker: str, market: str, as_of: str) -> dict:
+    """Point-in-time fundamentals. US: EDGAR filing-date fenced.
+    India: no free filing-date API found — returns latest with an explicit
+    pit=False marker; backtests must treat India F-score as approximate
+    (TODO: NSE/BSE announcement-date archive built from day 1)."""
+    if market != "US":
+        f = fundamentals(ticker); f["pit"] = False; f["as_of"] = as_of
+        return f
+    facts = edgar_facts(ticker)
+    rev = _pit_value(facts, "RevenueFromContractWithCustomerExcludingAssessedTax", as_of) \
+        or _pit_value(facts, "Revenues", as_of)
+    net = _pit_value(facts, "NetIncomeLoss", as_of)
+    equity = _pit_value(facts, "StockholdersEquity", as_of)
+    liab = _pit_value(facts, "Liabilities", as_of)
+    ocf = _pit_value(facts, "NetCashProvidedByUsedInOperatingActivities", as_of)
+    capex = _pit_value(facts, "PaymentsToAcquirePropertyPlantAndEquipment", as_of)
+    return {
+        "pit": True, "as_of": as_of,
+        "returnOnEquity": (net/equity) if net and equity else None,
+        "debtToEquity": (liab/equity*100) if liab and equity else None,
+        "profitMargins": (net/rev) if net and rev else None,
+        "operatingCashflow": ocf,
+        "freeCashflow": (ocf-capex) if ocf is not None and capex is not None else ocf,
+        "revenueGrowth": None, "trailingPE": None,  # need price/PIT shares
+        "sector": None, "shortName": facts.get("entityName"),
+    }
+
+
+# ---- freshness guards + validator (AI-Trader / Freqtrade warmup lessons) ---
+def validate_ohlcv(df, min_bars=200):
+    """Returns list of problems. NaN, non-positive prices, impossible
+    splits (>40% overnight without volume spike), insufficient warmup."""
+    problems = []
+    if df is None or len(df) < min_bars:
+        problems.append(f"warmup_bars:{0 if df is None else len(df)}<{min_bars}")
+    if df is not None and len(df):
+        if df[["Open", "High", "Low", "Close"]].isna().any().any():
+            problems.append("nan_prices")
+        if (df.Close <= 0).any():
+            problems.append("non_positive_close")
+        jumps = df.Close.pct_change().abs()
+        if (jumps > 0.40).any():
+            problems.append("possible_unadjusted_split")
+        if (df.High < df.Low).any():
+            problems.append("high_below_low")
+    return problems
+
+def freshness(df, market, today=None):
+    """Stale-data guard: last bar must be the most recent trading day
+    (or today intraday). Stale feeds cost confidence, never silently pass."""
+    import datetime as _dt
+    from .calendar import is_trading_day
+    if df is None or not len(df):
+        return {"fresh": False, "stale_feeds": 1, "last_bar": None}
+    last = df.index[-1].date()
+    today = today or _dt.date.today()
+    expected, d = today, today
+    while not is_trading_day(market, d):
+        d -= _dt.timedelta(days=1)
+    expected = d
+    stale = last < expected - _dt.timedelta(days=1)
+    return {"fresh": not stale, "stale_feeds": 1 if stale else 0,
+            "last_bar": str(last), "expected": str(expected)}

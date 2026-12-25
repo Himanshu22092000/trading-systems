@@ -47,3 +47,59 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
             "win_rate": round(len(wins)/len(trades)*100,1) if trades else None,
             "total_return_pct": round(sum(t["return_pct"] for t in trades),2),
             "detail": trades}
+
+
+# ---- walk-forward + portfolio-level evaluation (Jansen / FreqAI discipline)
+from .metrics import trade_metrics, equity_metrics
+
+def walk_forward_splits(n_bars, train=252, test=63, step=63):
+    """Expanding-window splits: [(train_end, test_end), ...] bar indices.
+    Parameters are never tuned on the test window they are judged on."""
+    splits, start = [], train
+    while start + 20 <= n_bars:
+        splits.append((start, min(start + test, n_bars)))
+        start += step
+    return splits
+
+def backtest_window(df, ticker, market, start, end, **kw):
+    """Backtest only signals whose entry falls in [start, end) bars,
+    with full prior history available point-in-time."""
+    full = backtest(df.iloc[:end], ticker, market, **kw)
+    lo = str(df.index[start].date()) if start < len(df) else "9999"
+    detail = [t for t in full["detail"] if t["entry_day"] >= lo]
+    return {"ticker": ticker, "window": [lo, str(df.index[end-1].date())],
+            **trade_metrics(detail), "detail": detail}
+
+def walk_forward(df, ticker, market, index_df=None, **kw):
+    results = []
+    for train_end, test_end in walk_forward_splits(len(df)):
+        idx = index_df[index_df.index <= df.index[test_end-1]] \
+            if index_df is not None else None
+        results.append(backtest_window(df, ticker, market, train_end,
+                                       test_end, index_df=idx, **kw))
+    all_trades = [t for r in results for t in r["detail"]]
+    return {"ticker": ticker, "folds": len(results),
+            "aggregate": trade_metrics(all_trades),
+            "fold_returns_pct": [r["total_return_pct"] for r in results],
+            "detail": all_trades}
+
+def portfolio_backtest(frames: dict, market: str, index_df=None, **kw):
+    """Equal-weight across tickers: equity curve from sequential trade
+    returns (approximation; overlapping positions not netted — documented
+    limitation). Reports Sharpe/maxDD via core.metrics."""
+    per_ticker, all_trades = {}, []
+    for ticker, df in frames.items():
+        r = backtest(df, ticker, market, index_df=index_df, **kw)
+        per_ticker[ticker] = {k: r[k] for k in
+                              ("trades", "win_rate", "total_return_pct")}
+        all_trades += r["detail"]
+    all_trades.sort(key=lambda t: t["entry_day"])
+    equity, curve = 100.0, [100.0]
+    for t in all_trades:  # 10% notional per trade, rest cash
+        equity *= (1 + 0.10 * t["return_pct"] / 100)
+        curve.append(round(equity, 2))
+    return {"market": market, "per_ticker": per_ticker,
+            "aggregate": trade_metrics(all_trades),
+            "equity": equity_metrics(curve), "equity_curve": curve,
+            "note": "10% notional/trade sequential approximation; "
+                    "fundamental score fixed (no PIT fundamentals in v1)"}

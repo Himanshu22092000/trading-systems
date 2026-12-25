@@ -1,0 +1,12 @@
+# Scoring contract (mirrors config.py; digest stability depends on these)
+weights: {fundamental: 0.35, technical: 0.30, news: 0.20, sentiment: 0.15}
+confidence_cap: 85
+divergence: {threshold: 35, penalty_per_point: 0.30}
+debate_modifier_range: [-10, 10]
+stale_feed_penalty: 10
+gates:
+  min_fundamental: 55
+  min_confidence: 50
+  min_risk_reward: 1.8
+  backtest_entry_confidence: 72
+pre_archive_news_reweight: {fundamental: 0.54, technical: 0.46}  # news disabled in old backtests

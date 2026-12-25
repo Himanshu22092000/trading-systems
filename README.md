@@ -1,45 +1,68 @@
 # Trading Systems — India & US
 
-Two independent AI-powered signal systems, foundation: TauricResearch/TradingAgents
-multi-agent design (fundamentals / sentiment / news / technical analysts → bull vs bear
-debate → trader → risk team → portfolio manager), adapted with Himanshu's rules.
+Two independent signal systems (NSE/BSE + NYSE/NASDAQ), foundation:
+TauricResearch/TradingAgents multi-agent design, expanded with methods
+from 9 more repos (see `docs/REFERENCES.md` for the full take/reject map).
+Architecture guidance: Gemini Neon+High (25 Dec 2026), implemented and
+verified by Rocket. **Signals + paper trading only. No broker orders,
+no API keys, free data only. Educational, not financial advice.**
+
+## Quick start
+```bash
+python3 -m venv .venv && .venv/bin/pip install pandas numpy yfinance
+.venv/bin/python run.py IN            # digest scan (core 20), records paper
+.venv/bin/python run.py US --full     # expanded 50-name universe
+.venv/bin/python run.py backtest US   # portfolio backtest + metrics
+.venv/bin/python run.py backtest IN --walk-forward
+.venv/bin/python run.py paper IN      # paper book + shadow-veto audit
+.venv/bin/python run.py calendar US   # trading-day / holiday check
+.venv/bin/python run.py dashboard     # http://127.0.0.1:8501 (local only)
+for t in tests/test_*.py; do .venv/bin/python $t; done
+```
+
+## How a signal is made
+4 analysts (fundamentals / technical / news / sentiment, structured
+scores + evidence) → persona committee (Buffett/Graham/Lynch/Taleb,
+dispersion-penalised) → bull/bear debate (bounded modifier) → trader
+(ATR levels, never LLM prices) → risk team → **deterministic veto**
+(fundamentals <55, red flags, confidence <50, illiquidity, RR <1.8,
+earnings <48h, circuit) → portfolio manager (1% risk sizing, 15%
+position / 25% sector / 90% gross caps, drawdown halt) → immutable
+signal record (git sha + config hash + F/T/N/S) → paper ledger with
+idempotency keys + shadow book for vetoed signals.
+
+Confidence = 0.35F + 0.30T + 0.20N + 0.15S, divergence penalty,
+debate ±10, −10/stale feed, **capped at 85**. Massive buying alone
+never qualifies: the fundamentals gate is absolute.
 
 ## Layout
-- `core/` — shared: data layer, indicators, scoring, risk veto, backtest, paper trading
-- `india/` — NSE/BSE universe, IST schedule, INR
-- `us/` — NYSE/NASDAQ universe, ET schedule, USD
-- `dashboard/` — local signal & performance dashboard
-- `upstream/` — TradingAgents clone (reference only, Apache-2.0)
+- `agents/` — analysts, debate, trader, risk team, PM, pipeline
+- `core/` — engine (scoring/veto), risk clamps, portfolio (paper+shadow),
+  factors (cross-sectional + RankIC), indicators, personas, news +
+  event classifier, turbulence/regime gates, calendar, data (Yahoo +
+  SEC EDGAR point-in-time), backtest (walk-forward), evaluation
+  (purged WF, DSR, bootstrap, calibration), metrics, models
+- `india/`, `us/` — universes (core 20 / expanded 50), cost models
+- `config/` — scoring.yaml, india.yaml, us.yaml (+ `config.py`)
+- `dashboard/` — local read-only dashboard (stdlib)
+- `docs/REFERENCES.md` — per-repo method map; `ARCHITECTURE.md` — design
+- `upstream/` — reference clones of the 10 repos (gitignored, not run)
 
-## Hard rules
-- Signals + paper trading only. No broker order placement.
-- Fundamentals gate: massive buying alone never qualifies.
-- Risk veto: weak fundamentals, illiquidity, confidence < 50 = no BUY.
-- Every signal: BUY/SELL/HOLD, entry, target, stop-loss, confidence /100, risk/reward.
-- Backtests: no look-ahead bias; signals shifted to next bar; fees + slippage included.
-- Educational only, not financial advice. Returns never guaranteed.
+## Honest backtest tearsheet (25 Dec 2026) — edge NOT proven
+2y window, falling market for test names (NVDA −21%, Reliance −11%
+buy-hold). Mechanical v1 lost heavily; regime filter + confidence ≥72 +
+breakout-zone entries + trailing stop cut losses from −69% to ≈−22%
+sum across 8 names — **still negative**. US portfolio backtest after
+expansion: 6 trades, win rate 16.7%, total −21.5% trade-sum (−2.1% at
+10% notional/trade), profit factor 0.07. Known limitations: backtest
+fundamental score fixed at 70 (EDGAR PIT now available for US, not yet
+wired into the backtest loop; India has no free PIT source, 45d lag
+rule), survivorship bias in today's large-cap universe, no historical
+news archive yet (archiving starts now). **Paper only until forward
+results + RankIC/WF/DSR standards in docs/REFERENCES.md are met.**
 
 ## Data (free)
-Yahoo Finance (prices/fundamentals), NSE/BSE public data, RSS news.
-Cache everything; respect rate limits.
-
-## Backtest findings (25 Dec 2026)
-2y window was a falling market for test names (NVDA -21%, Reliance -11% buy-hold).
-Mechanical v1 lost heavily. Fixes applied: regime filter (index > EMA50),
-confidence >=72, breakout-zone entries only, trailing stop, 60d hold,
-damped RSS sentiment. Losses cut from -69% to -22% sum across 8 names, still
-negative: system must mostly HOLD in such regimes. Backtest uses fixed
-fundamental score 70 (no point-in-time fundamentals yet) — known limitation.
-Paper trade only until forward results prove edge.
-
-## Methods adapted from user's repo list (25 Dec 2026)
-1 TradingAgents: analyst team + bull/bear debate + risk/PM (foundation)
-2 ai-hedge-fund: persona committee (Buffett/Graham/Lynch/Taleb) structured votes -> debate modifier
-3 Freqtrade/FreqAI: dry-run/paper first, walk-forward retrain discipline
-4 Qlib + 5 Vibe-Trading: factor library blended into technical score; alpha ranking
-6 AI-Trader: agent-native signal records (immutable, replayable)
-7 ML for Trading (Jansen): walk-forward validation, leakage avoidance
-8 FinGPT: news sentiment as one input only, never sole trigger
-9 FinRL: research only, no trade authority
-10 NOFX: model proposes, runtime disposes — hard risk clamps in code outside LLM reach;
-   NOT adopted: crypto autopilot, USDC fee wallet, live order routing
+Yahoo chart API + yfinance fundamentals (live only, never backtest),
+SEC EDGAR XBRL companyfacts (US PIT, filed-date fenced), RSS news
+(Moneycontrol/ET, Yahoo/MarketWatch) archived daily. Disk-cached,
+rate-limit polite.

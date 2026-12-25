@@ -1,0 +1,63 @@
+"""Market stress gates (FinRL turbulence + Freqtrade dissimilarity index).
+
+Turbulence: Mahalanobis distance of today's cross-sectional returns from
+their historical mean/covariance — spikes when assets move abnormally
+together. DI: distance of today's feature vector from the training
+distribution; high DI = regime the rules were never validated in.
+Both are gates (reduce/block new entries), never trade triggers.
+Pure numpy, deterministic."""
+import numpy as np
+
+def turbulence_index(returns: np.ndarray, lookback=252) -> float:
+    """returns: (days x assets). Uses all but last row as history."""
+    if returns.ndim != 2 or len(returns) < 60 or returns.shape[1] < 3:
+        return 0.0
+    hist, today = returns[-lookback-1:-1], returns[-1]
+    mu = hist.mean(axis=0)
+    cov = np.cov(hist, rowvar=False)
+    cov += np.eye(cov.shape[0]) * 1e-6  # ridge for stability
+    try:
+        inv = np.linalg.inv(cov)
+    except np.linalg.LinAlgError:
+        inv = np.linalg.pinv(cov)
+    d = today - mu
+    return round(float(d @ inv @ d), 2)
+
+def turbulence_gate(returns: np.ndarray, threshold=None) -> dict:
+    """Threshold defaults to 99th percentile of historical turbulence
+    (FinRL-style); above it, new entries are blocked."""
+    if returns.ndim != 2 or len(returns) < 120:
+        return {"turbulence": 0.0, "threshold": None, "blocked": False,
+                "note": "insufficient history"}
+    hist_turb = [turbulence_index(returns[:i+1])
+                 for i in range(80, len(returns) - 1, 5)]
+    thr = threshold if threshold is not None else \
+        float(np.percentile(hist_turb, 99))
+    now = turbulence_index(returns)
+    return {"turbulence": now, "threshold": round(thr, 2),
+            "blocked": now > thr,
+            "note": "stress regime: no new paper entries" if now > thr
+                    else "normal"}
+
+def dissimilarity_index(features_today, features_history) -> float:
+    """Mean |z| of today's features vs history; >3 = out-of-distribution."""
+    hist = np.asarray(features_history, dtype=float)
+    today = np.asarray(features_today, dtype=float)
+    if hist.ndim != 2 or len(hist) < 30:
+        return 0.0
+    mu, sd = hist.mean(axis=0), hist.std(axis=0)
+    sd[sd == 0] = 1.0
+    return round(float(np.mean(np.abs((today - mu) / sd))), 3)
+
+def regime_gate(index_closes) -> dict:
+    """Index trend regime: above EMA50 = risk-on for breakout entries."""
+    closes = np.asarray(index_closes, dtype=float)
+    if len(closes) < 60:
+        return {"regime": "unknown", "risk_on": True}
+    ema50 = closes[-50:].mean()  # simple proxy, deterministic
+    ema200 = closes[-200:].mean() if len(closes) >= 200 else ema50
+    price = closes[-1]
+    regime = "bull" if price > ema50 > ema200 else \
+        "bear" if price < ema50 < ema200 else "sideways"
+    return {"regime": regime, "risk_on": regime != "bear",
+            "price_vs_ema50_pct": round(float(price/ema50-1)*100, 2)}

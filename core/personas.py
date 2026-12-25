@@ -34,5 +34,12 @@ def taleb(factors: dict):
 def committee(fund, fs, factors):
     votes = [buffett(fund,fs), graham(fund,fs), lynch(fund,fs), taleb(factors)]
     avg = sum(v["score"] for v in votes)/len(votes)
+    # Dispersion penalty (ai-hedge-fund disagreement lesson): when personas
+    # strongly disagree, conviction is worth less, whichever way it points.
+    dispersion = (sum((v["score"]-avg)**2 for v in votes)/len(votes)) ** 0.5
+    penalty = max(0.0, (dispersion - 15) / 10)  # 0 below sd15, grows after
+    modifier = (avg-50)/5
+    modifier = modifier - penalty if modifier > 0 else modifier + penalty/2
     return {"votes": votes, "committee_score": round(avg,1),
-            "debate_modifier": round(max(-10, min(10, (avg-50)/5)),1)}
+            "dispersion": round(dispersion,1),
+            "debate_modifier": round(max(-10, min(10, modifier)),1)}

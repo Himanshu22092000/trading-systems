@@ -1,0 +1,75 @@
+"""News event classifier (FinGPT lesson, lexicon edition): classify
+headlines into event types with polarity, instead of one blunt sentiment
+number. Deterministic, auditable, no model download, no fine-tuning.
+Event weights reflect typical market impact; earnings/fraud >> generic."""
+import re
+
+EVENTS = {
+    "earnings_beat": (["beat", "beats", "profit jumps", "net profit rises",
+                       "record profit", "strong results"], +2),
+    "earnings_miss": (["miss", "misses", "profit falls", "net loss",
+                       "weak results", "profit drops"], -2),
+    "guidance_up": (["raises guidance", "upgrades outlook", "raises forecast"], +2),
+    "guidance_down": (["cuts guidance", "lowers outlook", "cuts forecast",
+                       "profit warning"], -2),
+    "order_win": (["order win", "wins order", "bags order", "contract win",
+                   "secures order"], +1.5),
+    "rating_up": (["upgrade", "upgraded", "buy rating", "target price raised"], +1),
+    "rating_down": (["downgrade", "downgraded", "sell rating",
+                     "target price cut"], -1),
+    "fraud_probe": (["fraud", "probe", "investigation", "sebi notice",
+                     "ed raid", "scam"], -3),
+    "default_risk": (["default", "insolvency", "bankruptcy", "debt restructuring"], -3),
+    "expansion": (["expansion", "new plant", "capacity addition", "acquisition",
+                   "acquires"], +1),
+    "buyback_dividend": (["buyback", "dividend", "bonus shares"], +1),
+    "stake_sale": (["stake sale", "promoter sells", "ofs", "block deal"], -0.5),
+    "regulatory_win": (["approval", "approved", "licence", "license granted"], +1),
+    "regulatory_hit": (["ban", "penalty", "fine", "show cause", "rejected"], -1.5),
+}
+
+def classify(headline: str) -> dict:
+    h = headline.lower()
+    hits = []
+    for event, (phrases, weight) in EVENTS.items():
+        if any(p in h for p in phrases):
+            hits.append({"event": event, "weight": weight})
+    score = sum(x["weight"] for x in hits)
+    return {"headline": headline, "events": hits, "impact": score,
+            "polarity": "positive" if score > 0 else
+                        "negative" if score < 0 else "neutral"}
+
+def news_score(headlines: list, keywords: list = None) -> dict:
+    """Damped 0-100 score from classified events. Relevant headlines count
+    double; generic market headlines count half. Never extreme (25-75)."""
+    total, classified = 0.0, []
+    for h in headlines:
+        c = classify(h)
+        if c["impact"] == 0:
+            continue
+        relevant = bool(keywords) and any(k.lower() in h.lower()
+                                          for k in keywords)
+        total += c["impact"] * (2.0 if relevant else 0.5)
+        classified.append(c)
+    score = 50 + max(-25.0, min(25.0, total * 2.5))
+    return {"score": round(score, 1), "classified": classified[:10],
+            "event_count": len(classified)}
+
+def archive_headlines(market: str, headlines: list, date_str: str):
+    """Append today's headlines to a dated archive so future backtests have
+    point-in-time news instead of the RSS mirage (only today's feed)."""
+    import os, json
+    path = os.path.join(os.path.dirname(__file__), "..", "data",
+                        f"news_archive_{market}.jsonl")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    seen = set()
+    if os.path.exists(path):
+        for line in open(path):
+            try:
+                seen.add(json.loads(line)["headline"])
+            except Exception:
+                pass
+    with open(path, "a") as f:
+        for h in headlines:
+            if h not in seen:
+                f.write(json.dumps({"date": date_str, "headline": h}) + "\n")

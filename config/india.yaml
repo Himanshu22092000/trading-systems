@@ -1,0 +1,9 @@
+market: IN
+currency: INR
+timezone: Asia/Kolkata
+index: ^NSEI
+virtual_capital: 1000000
+liquidity: {min_adtv_inr: 50000000, min_price_inr: 20}
+costs: {round_trip_pct_baseline: 0.42, slippage_pct_per_side: 0.15}
+fundamentals_lag_days: 45   # no free PIT filing API; lag to avoid look-ahead
+schedule: {digest: "09:15", review: "15:45"}

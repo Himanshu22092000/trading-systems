@@ -1,0 +1,9 @@
+market: US
+currency: USD
+timezone: America/New_York
+index: ^GSPC
+virtual_capital: 10000
+liquidity: {min_adtv_usd: 5000000, min_price_usd: 5}
+costs: {round_trip_pct_baseline: 0.25, slippage_pct_per_side: 0.10, fx_note: "INDmoney ~0.3%/order observed"}
+fundamentals: sec_edgar_pit_filed_dates
+schedule: {digest: "09:30 ET", review: "16:15 ET"}

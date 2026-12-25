@@ -1,0 +1,91 @@
+"""Runtime risk clamps (NOFX lesson: model proposes, runtime disposes).
+
+Pure functions, no network, no LLM. Every clamp here is outside the reach of
+any agent/debate layer: agents may argue, these decide position size and
+whether a paper entry is allowed at all. There is deliberately no broker
+order function in this codebase.
+"""
+import math
+from dataclasses import dataclass, field
+
+@dataclass
+class RiskDecision:
+    allowed: bool
+    quantity: int = 0
+    position_value: float = 0.0
+    risk_amount: float = 0.0
+    reasons: list = field(default_factory=list)
+
+def position_size(capital, entry, stop_loss, risk_pct=1.0, max_position_pct=15.0):
+    """Quantity so that (entry-stop)*qty == risk_pct% of capital, capped by
+    max_position_pct% of capital in notional. Whole shares only."""
+    if capital <= 0 or entry <= 0 or stop_loss >= entry:
+        return RiskDecision(False, reasons=["invalid_entry_or_stop"])
+    risk_budget = capital * risk_pct / 100.0
+    per_share_risk = entry - stop_loss
+    qty_by_risk = int(risk_budget // per_share_risk)
+    qty_by_notional = int((capital * max_position_pct / 100.0) // entry)
+    qty = max(0, min(qty_by_risk, qty_by_notional))
+    if qty == 0:
+        return RiskDecision(False, reasons=["position_too_small_for_risk_budget"])
+    return RiskDecision(True, qty, round(qty * entry, 2),
+                        round(qty * per_share_risk, 2))
+
+def exposure_check(positions, capital, new_value, sector, max_gross_pct=90.0,
+                   max_sector_pct=25.0, max_positions=10):
+    """positions: list of dicts {ticker, sector, value}. Returns reasons []."""
+    reasons = []
+    gross = sum(p["value"] for p in positions) + new_value
+    if capital > 0 and gross / capital * 100 > max_gross_pct:
+        reasons.append("gross_exposure_cap")
+    sector_value = sum(p["value"] for p in positions
+                       if p.get("sector") == sector) + new_value
+    if capital > 0 and sector and sector_value / capital * 100 > max_sector_pct:
+        reasons.append("sector_cap")
+    if len(positions) >= max_positions:
+        reasons.append("max_positions")
+    return reasons
+
+def drawdown_state(equity_curve, halt_pct=15.0):
+    """equity_curve: list of equity values oldest->newest."""
+    if not equity_curve:
+        return {"peak": 0, "current": 0, "drawdown_pct": 0.0, "halted": False}
+    peak = max(equity_curve); current = equity_curve[-1]
+    dd = (peak - current) / peak * 100 if peak > 0 else 0.0
+    return {"peak": peak, "current": current, "drawdown_pct": round(dd, 2),
+            "halted": dd >= halt_pct}
+
+def daily_loss_halt(day_start_equity, current_equity, max_daily_loss_pct=3.0):
+    if day_start_equity <= 0:
+        return False
+    return (day_start_equity - current_equity) / day_start_equity * 100 \
+        >= max_daily_loss_pct
+
+def correlation(a, b):
+    """Pearson correlation of two equal-length return series; 0 if degenerate."""
+    n = min(len(a), len(b))
+    if n < 10:
+        return 0.0
+    a, b = a[-n:], b[-n:]
+    ma, mb = sum(a) / n, sum(b) / n
+    num = sum((x - ma) * (y - mb) for x, y in zip(a, b))
+    den = math.sqrt(sum((x - ma) ** 2 for x in a) * sum((y - mb) ** 2 for y in b))
+    return round(num / den, 3) if den else 0.0
+
+def correlation_check(new_returns, holdings_returns, cap=0.85):
+    """Reject stacking near-duplicate bets. holdings_returns: {ticker: [rets]}"""
+    reasons, corrs = [], {}
+    for ticker, rets in holdings_returns.items():
+        c = correlation(new_returns, rets)
+        corrs[ticker] = c
+        if c > cap:
+            reasons.append(f"correlation_cap:{ticker}:{c}")
+    return reasons, corrs
+
+def kelly_fraction(win_rate, avg_win, avg_loss, cap=0.10):
+    """Fractional Kelly, hard-capped. Research input only; the 1% rule governs."""
+    if avg_loss <= 0 or win_rate <= 0:
+        return 0.0
+    b = avg_win / avg_loss
+    f = win_rate - (1 - win_rate) / b
+    return round(max(0.0, min(cap, f / 2)), 4)  # half-Kelly, capped
