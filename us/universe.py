@@ -1,0 +1,2 @@
+UNIVERSE = ["MSFT","AAPL","NVDA","AMZN","GOOGL","META","AVGO","BRK-B","JPM","V",
+ "UNH","XOM","MA","PG","HD","COST","MRK","PEP","KO","WMT"]

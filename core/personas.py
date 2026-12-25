@@ -1,0 +1,38 @@
+"""Persona agents (ai-hedge-fund style): deterministic metrics, structured votes.
+Each returns {signal, confidence, reasoning}. No LLM needed for the vote;
+the debate layer (Muse in digest) reads these."""
+def _vote(name, score, why):
+    sig = "BUY" if score >= 65 else ("SELL" if score <= 35 else "HOLD")
+    return {"agent": name, "signal": sig, "confidence": int(abs(score-50)*2),
+            "score": round(score,1), "reasoning": why}
+
+def buffett(fund: dict, fs: float):
+    s = fs
+    if (fund.get("returnOnEquity") or 0) > 0.15: s += 10
+    if (fund.get("debtToEquity") or 999) < 50: s += 5
+    return _vote("Buffett (moat/quality)", min(100,s), "ROE, low debt, durable margins")
+
+def graham(fund: dict, fs: float):
+    s = 50; pe = fund.get("trailingPE")
+    if pe and pe < 15: s += 25
+    elif pe and pe > 40: s -= 25
+    if (fund.get("debtToEquity") or 999) < 100: s += 10
+    return _vote("Graham (margin of safety)", max(0,min(100,s)), f"PE={pe}")
+
+def lynch(fund: dict, fs: float):
+    s = 50; rg, pe = fund.get("revenueGrowth"), fund.get("trailingPE")
+    if rg and rg > 0.15: s += 20
+    if rg and pe and pe > 0 and rg*100/pe > 1: s += 15  # PEG < 1
+    return _vote("Lynch (growth at reasonable price)", max(0,min(100,s)), f"rev growth={rg}, PE={pe}")
+
+def taleb(factors: dict):
+    s = 60
+    if factors["volatility_20d"] > 0.45: s -= 30
+    if factors["distance_52w_high"] < -0.30: s -= 20
+    return _vote("Taleb (tail risk)", max(0,s), f"vol={factors['volatility_20d']:.2f}")
+
+def committee(fund, fs, factors):
+    votes = [buffett(fund,fs), graham(fund,fs), lynch(fund,fs), taleb(factors)]
+    avg = sum(v["score"] for v in votes)/len(votes)
+    return {"votes": votes, "committee_score": round(avg,1),
+            "debate_modifier": round(max(-10, min(10, (avg-50)/5)),1)}
