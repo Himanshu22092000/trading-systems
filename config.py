@@ -21,7 +21,7 @@ class RiskConfig:
     risk_per_trade_pct: float = 1.0        # of virtual capital, to stop-loss
     max_daily_loss_pct: float = 3.0        # halt new paper entries beyond this
     max_drawdown_halt_pct: float = 15.0    # halt + review
-    min_confidence_buy: int = 50
+    min_confidence_buy: int = 65
     min_risk_reward: float = 1.8
     min_fundamental: float = 55
     confidence_cap: int = 85

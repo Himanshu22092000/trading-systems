@@ -53,7 +53,8 @@ def fundamentals(ticker: str, max_age_h=24, pace=True) -> dict:
     keep = {k: info.get(k) for k in
             ["trailingPE","forwardPE","returnOnEquity","debtToEquity","profitMargins",
              "revenueGrowth","earningsGrowth","operatingCashflow","freeCashflow",
-             "marketCap","sector","shortName"]}
+             "marketCap","sector","shortName",
+             "earningsTimestamp","earningsTimestampStart","earningsTimestampEnd"]}
     json.dump(keep, open(path, "w"))
     if pace:
         time.sleep(1.0)
@@ -137,32 +138,87 @@ def _pit_rows(facts, concept, as_of):
     return [r for rows in units.values() for r in rows
             if r.get("filed", "9999") <= as_of and r.get("form") in ("10-K", "10-Q")]
 
-def _pit_value(facts, concept, as_of):
-    """Latest value filed on/before as_of. Annual (10-K, FY) preferred so
-    ratios never mix a quarter's numerator with a year's denominator."""
+def _row_days(r):
+    """Duration in days for flow XBRL rows, or None for instant/partial dicts."""
+    s, e = r.get("start"), r.get("end")
+    if not s or not e:
+        return None
+    try:
+        import datetime as _dt
+        return (_dt.date.fromisoformat(e) - _dt.date.fromisoformat(s)).days
+    except Exception:
+        return None
+
+def _pit_value_row(facts, concept, as_of):
+    """Latest (val, end) filed on/before as_of. Annual (10-K, FY) full-year
+    rows (>=300d when start/end present) preferred so a 90d stub or
+    quarter never replaces an annual numerator/denominator."""
     rows = _pit_rows(facts, concept, as_of)
     annual = [r for r in rows if r.get("fp") == "FY"]
-    pool = annual or rows
+    if annual:
+        full_yr = [r for r in annual if (_row_days(r) or 365) >= 300]
+        pool = full_yr or annual
+    else:
+        pool = rows
     if not pool:
-        return None
-    return max(pool, key=lambda r: (r.get("end", ""), r["filed"]))["val"]
+        return None, None
+    best = max(pool, key=lambda r: (r.get("end", ""), r["filed"]))
+    return best["val"], best.get("end")
+
+def _pit_value(facts, concept, as_of):
+    val, _ = _pit_value_row(facts, concept, as_of)
+    return val
+
+def _pit_latest(facts, concepts, as_of):
+    """Pick the freshest (val, end) across synonym XBRL tags so companies
+    that migrated tags (e.g. MA: NetIncomeLoss->ProfitLoss, UNH/PG:
+    StockholdersEquity->...IncludingNoncontrollingInterest) never serve
+    decade-stale figures."""
+    best = None
+    for concept in concepts:
+        rows = _pit_rows(facts, concept, as_of)
+        annual = [r for r in rows if r.get("fp") == "FY"]
+        pool = ([r for r in annual if (_row_days(r) or 365) >= 300] or annual) \
+            if annual else rows
+        if not pool:
+            continue
+        r = max(pool, key=lambda x: (x.get("end", ""), x.get("filed", "")))
+        key = (r.get("end", ""), r.get("filed", ""))
+        if best is None or key > best[0]:
+            best = (key, r["val"], r.get("end"))
+    return (best[1], best[2]) if best else (None, None)
+
+def _same_period(end_a, end_b, max_days=60):
+    if not end_a or not end_b:
+        return True
+    try:
+        import datetime as _dt
+        return abs((_dt.date.fromisoformat(end_a)
+                    - _dt.date.fromisoformat(end_b)).days) <= max_days
+    except Exception:
+        return False
 
 def _pit_growth(facts, as_of):
-    """YoY growth of latest annual revenue filed <= as_of."""
+    """YoY growth of latest annual revenue filed <= as_of (restatements win)."""
+    by_end = {}
     for concept in ("RevenueFromContractWithCustomerExcludingAssessedTax",
-                    "Revenues"):
+                    "Revenues", "SalesRevenueNet"):
         rows = [r for r in _pit_rows(facts, concept, as_of)
-                if r.get("fp") == "FY"]
-        by_end = {}
-        for r in rows:
-            by_end[r["end"]] = r["val"]
-        ends = sorted(by_end)
-        if len(ends) >= 2 and by_end[ends[-2]]:
-            return by_end[ends[-1]] / by_end[ends[-2]] - 1
+                if r.get("fp") == "FY" and (_row_days(r) or 365) >= 300]
+        for r in sorted(rows, key=lambda x: x.get("filed", "")):
+            end = r.get("end")
+            if end:
+                prev = by_end.get(end)
+                if prev is None or r.get("filed", "") >= prev[0]:
+                    by_end[end] = (r.get("filed", ""), r["val"])
+    ends = sorted(by_end)
+    if len(ends) >= 2 and by_end[ends[-2]][1]:
+        return by_end[ends[-1]][1] / by_end[ends[-2]][1] - 1
     return None
 
 def fundamentals_as_of(ticker: str, market: str, as_of: str, facts=None) -> dict:
-    """Point-in-time fundamentals. US: EDGAR filing-date fenced.
+    """Point-in-time fundamentals. US: EDGAR filing-date fenced with
+    cross-tag freshness + same-fiscal-period alignment.
     India: no free filing-date API found — returns latest with an explicit
     pit=False marker; backtests must treat India F-score as approximate
     (TODO: NSE/BSE announcement-date archive built from day 1)."""
@@ -171,23 +227,61 @@ def fundamentals_as_of(ticker: str, market: str, as_of: str, facts=None) -> dict
         return f
     if facts is None:
         facts = edgar_facts(ticker)
-    rev = _pit_value(facts, "RevenueFromContractWithCustomerExcludingAssessedTax", as_of) \
-        or _pit_value(facts, "Revenues", as_of)
-    net = _pit_value(facts, "NetIncomeLoss", as_of)
-    equity = _pit_value(facts, "StockholdersEquity", as_of)
-    liab = _pit_value(facts, "Liabilities", as_of)
-    ocf = _pit_value(facts, "NetCashProvidedByUsedInOperatingActivities", as_of)
-    capex = _pit_value(facts, "PaymentsToAcquirePropertyPlantAndEquipment", as_of)
+    rev, rev_end = _pit_latest(facts, (
+        "RevenueFromContractWithCustomerExcludingAssessedTax",
+        "Revenues", "SalesRevenueNet"), as_of)
+    net, net_end = _pit_latest(facts, (
+        "NetIncomeLoss", "ProfitLoss",
+        "NetIncomeLossAvailableToCommonStockholdersBasic"), as_of)
+    equity, eq_end = _pit_latest(facts, (
+        "StockholdersEquity",
+        "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"),
+        as_of)
+    liab, liab_end = _pit_latest(facts, ("Liabilities",), as_of)
+    # Use financial debt tags (not total Liabilities) aligned to equity's period
+    lt_debt, lt_end = _pit_latest(facts, (
+        "LongTermDebtNoncurrent", "LongTermDebt"), as_of)
+    st_debt, st_end = _pit_latest(facts, (
+        "DebtCurrent", "LongTermDebtCurrent", "ShortTermBorrowings"), as_of)
+    # Guard against mixing debt components from different fiscal years
+    debt_parts = []
+    if lt_debt is not None and _same_period(lt_end, eq_end):
+        debt_parts.append(lt_debt)
+    if st_debt is not None and _same_period(st_end, eq_end):
+        debt_parts.append(st_debt)
+    total_debt = sum(debt_parts) if debt_parts else None
+    if equity is not None and equity <= 0:
+        de_pct = -1.0  # triggers negative_equity flag instead of false low-debt bonus
+    elif total_debt is not None and equity:
+        de_pct = total_debt / equity * 100
+    else:
+        de_pct = None
+    ocf, ocf_end = _pit_latest(facts, (
+        "NetCashProvidedByUsedInOperatingActivities",), as_of)
+    capex, cap_end = _pit_latest(facts, (
+        "PaymentsToAcquirePropertyPlantAndEquipment",), as_of)
+    fcf = (ocf - capex) if (ocf is not None and capex is not None
+                            and _same_period(ocf_end, cap_end)) else ocf
+    # Detect banks/depository institutions where deposits/loans distort D/E & OCF
+    gaap = facts.get("facts", {}).get("us-gaap", {})
+    is_fin = any(k in gaap for k in (
+        "Deposits", "InterestAndDividendIncomeOperating",
+        "LoansAndLeasesReceivableNetReportedAmount"))
     return {
         "pit": True, "as_of": as_of,
-        "returnOnEquity": (net/equity) if net and equity else None,
-        "debtToEquity": (liab/equity*100) if liab and equity else None,
-        "profitMargins": (net/rev) if net and rev else None,
+        "returnOnEquity": (net / equity) if (net is not None and equity
+                           and equity > 0 and _same_period(net_end, eq_end)) else None,
+        "debtToEquity": de_pct,
+        "totalLiabilitiesToEquity": (liab / equity * 100) if (liab is not None and equity
+                                     and equity > 0 and _same_period(liab_end, eq_end)) else None,
+        "profitMargins": (net / rev) if (net is not None and rev
+                          and _same_period(net_end, rev_end)) else None,
         "operatingCashflow": ocf,
-        "freeCashflow": (ocf-capex) if ocf is not None and capex is not None else ocf,
+        "freeCashflow": fcf,
         "revenueGrowth": _pit_growth(facts, as_of),
         "trailingPE": None,  # need price/PIT shares
-        "sector": None, "shortName": facts.get("entityName"),
+        "sector": "Financial Services" if is_fin else None,
+        "shortName": facts.get("entityName"),
     }
 
 
@@ -203,7 +297,7 @@ def validate_ohlcv(df, min_bars=200):
             problems.append("nan_prices")
         if (df.Close <= 0).any():
             problems.append("non_positive_close")
-        jumps = df.Close.pct_change().abs()
+        jumps = df.Close.pct_change(fill_method=None).abs()
         if (jumps > 0.40).any():
             problems.append("possible_unadjusted_split")
         if (df.High < df.Low).any():

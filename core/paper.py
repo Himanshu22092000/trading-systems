@@ -10,15 +10,29 @@ def _db():
         risk_reward REAL, veto TEXT, status TEXT DEFAULT 'open')""")
     return c
 def record(sig: dict):
+    from .models import _git_sha, config_hash, idempotency_key
     c = _db()
     cols = [r[1] for r in c.execute("PRAGMA table_info(signals)")]
-    for col in ("price_source", "quote_time", "swarm_consensus"):
-        if col not in cols:  # migrate pre-live-quote ledgers in place
-            c.execute(f"ALTER TABLE signals ADD COLUMN {col} TEXT")
+    new_cols = [
+        ("price_source", "TEXT"), ("quote_time", "TEXT"),
+        ("swarm_consensus", "TEXT"), ("git_sha", "TEXT"),
+        ("config_hash", "TEXT"), ("idem_key", "TEXT"),
+        ("f_score", "REAL"), ("t_score", "REAL"),
+        ("n_score", "REAL"), ("s_score", "REAL"),
+        ("debate_modifier", "REAL"),
+    ]
+    for col, ctype in new_cols:
+        if col not in cols:  # migrate older ledgers in place
+            c.execute(f"ALTER TABLE signals ADD COLUMN {col} {ctype}")
     swarm = sig.get("swarm") or {}
+    agents = sig.get("agents") or {}
+    today = datetime.date.today().isoformat()
+    idem = idempotency_key(sig["market"], today, sig["ticker"])
     c.execute("INSERT INTO signals(ts,market,ticker,action,entry,target,stop_loss,"
-              "confidence,risk_reward,veto,price_source,quote_time,swarm_consensus) "
-              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              "confidence,risk_reward,veto,price_source,quote_time,swarm_consensus,"
+              "git_sha,config_hash,idem_key,f_score,t_score,n_score,s_score,"
+              "debate_modifier) "
+              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
               (datetime.datetime.now().isoformat(), sig["market"], sig["ticker"],
                sig["action"], sig["entry"], sig["target"], sig["stop_loss"],
                sig["confidence"], sig["risk_reward"], json.dumps(sig["veto_reasons"]),
@@ -27,7 +41,12 @@ def record(sig: dict):
                            ("action", "quorum", "quorum_met",
                             "consensus_confidence", "agreement",
                             "dissent", "votes")}, default=str)
-               if swarm else None))
+               if swarm else None,
+               _git_sha(), config_hash(), idem,
+               sig.get("fundamental_score"), sig.get("technical_score"),
+               (agents.get("news") or {}).get("score"),
+               (agents.get("sentiment") or {}).get("score"),
+               (sig.get("debate") or {}).get("debate_modifier")))
     c.commit(); c.close()
 def open_signals():
     c = _db(); rows = c.execute("SELECT * FROM signals WHERE status='open'").fetchall()

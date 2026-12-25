@@ -42,13 +42,13 @@ def classify(headline: str) -> dict:
 def news_score(headlines: list, keywords: list = None) -> dict:
     """Damped 0-100 score from classified events. Relevant headlines count
     double; generic market headlines count half. Never extreme (25-75)."""
+    from .news import matches_keyword
     total, classified = 0.0, []
     for h in headlines:
         c = classify(h)
         if c["impact"] == 0:
             continue
-        relevant = bool(keywords) and any(k.lower() in h.lower()
-                                          for k in keywords)
+        relevant = matches_keyword(h, keywords) if keywords else False
         total += c["impact"] * (2.0 if relevant else 0.5)
         classified.append(c)
     score = 50 + max(-25.0, min(25.0, total * 2.5))

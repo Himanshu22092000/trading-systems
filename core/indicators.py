@@ -38,14 +38,48 @@ def fundamental_score(f: dict) -> tuple:
     s, flags = 50, []
     roe, de, pm = f.get("returnOnEquity"), f.get("debtToEquity"), f.get("profitMargins")
     rg, pe, fcf = f.get("revenueGrowth"), f.get("trailingPE"), f.get("freeCashflow")
+    sector = (f.get("sector") or "").lower()
+    is_fin = any(k in sector for k in ("financial", "bank"))
     if roe is not None: s += 15 if roe > 0.15 else (5 if roe > 0.08 else -10)
     if de is not None:
-        if de > 200: flags.append("debt_equity_above_2"); s -= 15
+        if de < 0: flags.append("negative_equity"); s -= 15
+        elif de > 200:
+            # ARCHITECTURE.md: D/E > 2 applies to non-financials only
+            if not is_fin:
+                flags.append("debt_equity_above_2"); s -= 15
         elif de < 50: s += 10
     if pm is not None: s += 10 if pm > 0.10 else (-10 if pm < 0 else 0)
     if rg is not None: s += 10 if rg > 0.10 else (-10 if rg < 0 else 0)
     if pe is not None and pe > 60: s -= 10
-    if fcf is not None and fcf < 0: flags.append("negative_fcf"); s -= 10
+    if fcf is not None and fcf < 0 and not is_fin:
+        flags.append("negative_fcf"); s -= 10
     if rg is not None and rg < 0 and pm is not None and pm < 0:
         flags.append("declining_revenue_negative_margin")
     return max(0, min(100, s)), flags
+
+def is_circuit_hit(df: pd.DataFrame) -> bool:
+    """True if the latest bar hit an exchange price circuit (limit-up/down)."""
+    if df is None or len(df) < 2:
+        return False
+    prev_c = float(df.Close.iloc[-2])
+    if prev_c <= 0:
+        return False
+    ret = abs(float(df.Close.iloc[-1]) / prev_c - 1)
+    locked = float(df.High.iloc[-1]) == float(df.Low.iloc[-1])
+    return ret >= 0.195 or (locked and ret >= 0.048)
+
+def is_earnings_within_48h(fund: dict, now_ts: float = None) -> bool:
+    """True if yfinance earningsTimestamp/Start is within 48h from now."""
+    if not fund:
+        return False
+    import time
+    now = time.time() if now_ts is None else float(now_ts)
+    for key in ("earningsTimestamp", "earningsTimestampStart"):
+        ts = fund.get(key)
+        if ts is not None:
+            try:
+                if abs(float(ts) - now) <= 48 * 3600:
+                    return True
+            except (TypeError, ValueError):
+                pass
+    return False

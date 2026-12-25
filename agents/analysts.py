@@ -35,15 +35,22 @@ def technical_analyst(tech: dict, factors: dict) -> dict:
     return _report("technical", score, ev)
 
 def news_analyst(market: str, ticker: str = "", name: str = "") -> dict:
-    """Headline relevance + tone. FinGPT lesson: sentiment is one input,
-    never a sole trigger; damped so it cannot dominate."""
-    from core.news import headlines, sentiment_score
+    """Headline relevance + event-typed score. FinGPT lesson: sentiment is
+    one input, never a sole trigger; damped 25-75 so it cannot dominate."""
+    from core.news import headlines, sentiment_score, matches_keyword
+    from core.news_classifier import news_score as classify_news
     keys = [k for k in [ticker.split(".")[0], (name or "").split()[0] if name else ""] if k]
     hs = headlines(market)
-    relevant = [h for h in hs if any(k.lower() in h.lower() for k in keys)]
-    score = sentiment_score(market, keys or None)
-    ev = [f"{len(relevant)} directly relevant headlines of {len(hs)} scanned"]
+    relevant = [h for h in hs if matches_keyword(h, keys)]
+    lex = sentiment_score(market, keys or None)
+    ev_info = classify_news(relevant or hs, keys or None)
+    score = max(25.0, min(75.0, 0.5 * lex + 0.5 * ev_info["score"]))
+    ev = [f"{len(relevant)} directly relevant headlines of {len(hs)} scanned ({ev_info['event_count']} events)"]
     ev += relevant[:3]
+    if ev_info["classified"]:
+        ev_tags = [e["event"] for c in ev_info["classified"][:3] for e in c["events"]]
+        if ev_tags:
+            ev.append("events: " + ", ".join(dict.fromkeys(ev_tags)))
     if not relevant:
         ev.append("no ticker-specific headlines; using damped market tone")
     return _report("news", score, ev)

@@ -219,3 +219,72 @@ in IN. Survivorship bias grows with window length (today's core 20;
 EW B&H +673%/+679% at 10y shows how flattered the universe is), IN
 fundamentals are a labelled proxy, news/sentiment absent in history,
 swarm quorum untested historically. Paper only.
+
+---
+
+# v3 upgrade — 25 Dec 2026 (audit fixes + uncapped trailing exit)
+
+## Code & data-integrity fixes (before strategy change)
+- **SEC EDGAR PIT XBRL (`core/data.py`)**: cross-tag `_pit_latest()`
+  fixes stale tag migrations (`MA` NetIncomeLoss stopped 2013 vs
+  ProfitLoss 2025; `UNH`/`PG` StockholdersEquity vs
+  `...IncludingPortionAttributableToNoncontrollingInterest`); financial
+  debt tags replace total `Liabilities` in `debtToEquity`;
+  `_same_period(..., 60d)` stops mixing fiscal years; full-year duration
+  (`>=300d`) preferred; restatements win.
+- **Bank exemption (`core/indicators.py`)**: `debt_equity_above_2` and
+  `negative_fcf` skipped for financial/bank sectors (`JPM`: F 65→85).
+  Negative equity now flags `negative_equity` instead of earning +10.
+- **Gap-down realism (`core/backtest.py`, `core/portfolio.py`)**: stop
+  fills at `min(open/price, stop)` (catches real -10% to -14% gaps).
+  `volume_z` NaN parity fixed in backtest (`std==0 -> 0.0`).
+- **Personas (`core/personas.py`)**: Graham requires `0 < pe < 15`
+  (loss-makers penalized); `debtToEquity == 0.0` no longer treated as 999.
+- **Evaluation (`core/evaluation.py`, `run.py`)**: fixed `deflated_sharpe`
+  scaling (`1/sqrt(n_obs-1)` per Bailey & Lopez de Prado 2014); fixed
+  `run.py evaluate` to pass daily equity Sharpe + skew/kurtosis + 20d
+  cross-sectional RankIC.
+- **Wired gates**: `is_circuit_hit`, `is_earnings_within_48h` (with Yahoo
+  `earningsTimestamp*` kept), `turbulence_gate`, `correlation_check`,
+  `cooldown_check`, `stoploss_guard`, FinGPT `news_classifier` + daily
+  headline archive, word-boundary keyword matching, `SignalRecord`
+  provenance in `core/paper.py`, NOFX exits-before-entries priority,
+  split-half H2 check in `reflection.evidence_gate`, dashboard heartbeat
+  & provenance columns.
+
+## v3 exit change: uncapped trailing stop (3.5×ATR, 120d max hold)
+Capped 2–3R targets cut off the right tail of the best signals and
+inverted confidence calibration. Replacing the cap with `target_cap_r=None`,
+`trail_atr=3.5`, `hold_days=120` (live paper matched via `trail_only`)
+improved both markets across 3–7y, H1/H2, 2x costs, walk-forward, and
+top-3-winner removal, and flipped calibration monotonic.
+
+| Mkt | Win | Trades | Win% | PF | Equity | CAGR | Sharpe | MaxDD | Exp% | 2x-Cost Eq / PF | DSR |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| IN | 1y | 78 | 24.4 | 0.40 | -11.9% | -11.5% | -1.45 | 13.3% | 48.6% | -13.6% / 0.31 | 0.001 |
+| IN | 2y | 156 | 26.9 | 0.56 | -16.8% | -8.5% | -1.03 | 18.0% | 57.6% | -20.4% / 0.48 | 0.001 |
+| IN | 3y | 249 | 33.7 | 1.01 | -7.4% | -2.4% | -0.22 | 26.0% | 62.7% | -11.8% / 0.88 | 0.020 |
+| IN | 4y | 330 | 38.2 | 1.45 | +13.2% | +3.0% | 0.38 | 26.0% | 62.9% | +5.2% / 1.26 | 0.184 |
+| IN | 5y | 419 | 38.7 | 1.39 | +21.9% | +3.9% | 0.46 | 26.0% | 62.0% | +14.4% / 1.21 | 0.266 |
+| IN | 7y | 604 | 39.6 | 1.74 | +72.0% | +7.8% | 0.76 | 26.0% | 64.2% | +53.4% / 1.51 | 0.646 |
+| US | 1y | 81 | 32.1 | 0.92 | -3.8% | -3.6% | -0.34 | 6.7% | 68.1% | -5.4% / 0.86 | 0.022 |
+| US | 2y | 162 | 30.2 | 1.08 | +2.2% | +1.1% | 0.16 | 8.4% | 67.0% | -2.7% / 1.02 | 0.075 |
+| US | 3y | 244 | 36.9 | 1.57 | +40.8% | +11.6% | 1.08 | 8.5% | 72.3% | +26.4% / 1.41 | 0.598 |
+| US | 4y | 298 | 37.2 | 1.88 | +73.2% | +14.2% | 1.24 | 8.5% | 71.4% | +64.5% / 1.71 | 0.808 |
+| US | 5y | 359 | 36.2 | 1.55 | +49.7% | +8.1% | 0.76 | 15.6% | 65.0% | +35.6% / 1.39 | 0.529 |
+| US | 7y | 521 | 37.0 | 1.75 | +113.8% | +11.1% | 0.95 | 18.1% | 67.3% | +86.5% / 1.55 | 0.810 |
+
+5y walk-forward (fold-reset): IN 564 trades PF 1.34 (avg +0.76%);
+US 529 trades PF 1.30 (avg +0.79%).
+5y bootstrap CI95: IN [+0.14%, +1.87%] (p>0 = 0.990);
+US [+0.33%, +3.03%] (p>0 = 0.995).
+5y calibration (now monotonic): IN 60-69 +0.90% < 70-79 +1.19%;
+US 60-69 +0.96% / 70-79 +0.95% < 80-89 +2.19%.
+10y w/o top 3 winners: IN PF 1.11→1.33 (+18.4%→+34.4%);
+US PF 1.14→1.59 (+22.9%→+79.1%).
+
+Rejected (failed cross-market robustness / WF smoothness): EMA200 regime,
+stock EMA200, mom120>0, dip RSI<=50, RSI<=65 cap, trail_activate_r=1.0,
+breakeven@1.5R, live ATR trail, 2.5ATR stop, breadth 50%/60%, turbulence
+backtest gate, index EMA50 slope, inverse-vol sizing, slot sort by conf,
+6×15% concentration. Paper-only until live forward results confirm edge.

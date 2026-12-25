@@ -12,7 +12,7 @@ from .indicators import ema, rsi
 def factors(df: pd.DataFrame) -> dict:
     c, v = df.Close, df.Volume
     ret = lambda n: float(c.iloc[-1]/c.iloc[-n-1]-1) if len(c) > n else 0.0
-    rets = c.pct_change()
+    rets = c.pct_change(fill_method=None)
     downside = rets[rets < 0].tail(60).std()
     return {
         "momentum_20d": ret(20), "momentum_60d": ret(60), "momentum_120d": ret(120),

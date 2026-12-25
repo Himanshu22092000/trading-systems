@@ -39,8 +39,8 @@ assert 25 <= news_score(["profit jumps, record profit"]*5)["score"] <= 75
 # evaluation harness sanity
 splits = purged_walk_forward(1500)
 assert splits and all(te + 20 == ts for te, ts, _ in splits)
-assert deflated_sharpe(2.0, n_trials=100, n_obs=500) < \
-       deflated_sharpe(2.0, n_trials=1, n_obs=500)
+assert deflated_sharpe(0.10, n_trials=100, n_obs=500) < \
+       deflated_sharpe(0.10, n_trials=1, n_obs=500)
 ci = bootstrap_ci([5, -2, 8, 3, -1, 6, 4, 2])
 assert ci["ci95_low"] < ci["mean_pct"] < ci["ci95_high"]
 cal = calibration([{"confidence": 82, "return_pct": 5},

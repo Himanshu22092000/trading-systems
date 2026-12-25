@@ -5,7 +5,7 @@ Returns the same signal dict shape the digest CLI has always printed,
 plus the full agent trace and structured swarm votes for audit.
 See docs/SWARM.md."""
 from core.data import ohlcv, fundamentals
-from core.indicators import technicals
+from core.indicators import technicals, is_circuit_hit, is_earnings_within_48h
 from core.factors import factors
 from core.personas import committee
 from core.engine import Scores, Candidate, signal
@@ -85,6 +85,8 @@ def run_pipeline(ticker: str, market: str, llm=None,
     candidate = Candidate(ticker, market, proposal["entry"], proposal["target"],
                           proposal["stop_loss"], adtv=tech["adtv"],
                           red_flags=reports["fundamentals"]["red_flags"],
+                          earnings_within_48h=is_earnings_within_48h(fund),
+                          circuit_last_session=is_circuit_hit(df),
                           extended=tech["price"] > tech["ema20"] * 1.08)
     risk = risk_review(candidate, scores, proposal)
     out = signal(candidate, scores, proposed=proposal["proposed_action"])
@@ -119,6 +121,7 @@ def run_pipeline(ticker: str, market: str, llm=None,
         "fundamental_score": reports["fundamentals"]["score"],
         "technical_score": reports["technical"]["score"],
         "rsi": round(tech["rsi"], 1), "atr": round(tech["atr"], 4), "name": fund.get("shortName"),
+        "trail_only": True,
         "sector": fund.get("sector"),
         "price_source": priced["price_source"],
         "quote_time": priced["quote_time"],

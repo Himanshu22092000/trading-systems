@@ -103,3 +103,48 @@ def daily_risk_budget(opened_today, capital, new_risk_amount,
             / capital * 100 > max_daily_risk_pct:
         reasons.append("daily_risk_budget")
     return reasons
+
+def cooldown_check(closed_stops, ticker, as_of_date, cooldown_days=5):
+    """Freqtrade CooldownPeriod protection: block re-entry into a ticker
+    for `cooldown_days` calendar days after a stop-loss exit.
+    closed_stops: list of dicts {ticker, closed_date (YYYY-MM-DD)}."""
+    import datetime as _dt
+    today = (_dt.date.fromisoformat(str(as_of_date)[:10])
+             if as_of_date else _dt.date.today())
+    for row in closed_stops or []:
+        if row.get("ticker") != ticker or not row.get("closed_date"):
+            continue
+        try:
+            closed = _dt.date.fromisoformat(str(row["closed_date"])[:10])
+        except ValueError:
+            continue
+        if 0 <= (today - closed).days < cooldown_days:
+            return [f"cooldown_after_stop:{ticker}:{(today - closed).days}d"]
+    return []
+
+def stoploss_guard(closed_stops, as_of_date, max_stops=3, lookback_days=10):
+    """Freqtrade StoplossGuard circuit breaker: pause new entries if
+    >= max_stops stop-outs occurred within lookback_days."""
+    import datetime as _dt
+    today = (_dt.date.fromisoformat(str(as_of_date)[:10])
+             if as_of_date else _dt.date.today())
+    recent = 0
+    for row in closed_stops or []:
+        cd = row.get("closed_date")
+        if not cd:
+            continue
+        try:
+            closed = _dt.date.fromisoformat(str(cd)[:10])
+        except ValueError:
+            continue
+        if 0 <= (today - closed).days <= lookback_days:
+            recent += 1
+    if recent >= max_stops:
+        return [f"stoploss_guard:{recent}_in_{lookback_days}d"]
+    return []
+
+def sort_actions(actions):
+    """NOFX execution priority: exits/closes (0) -> entries (1) -> holds (2)."""
+    rank = {"EXIT": 0, "CLOSE": 0, "SELL": 0, "BUY": 1, "HOLD": 2}
+    return sorted(actions, key=lambda a: rank.get(
+        (a.get("action") or "HOLD").upper(), 2))

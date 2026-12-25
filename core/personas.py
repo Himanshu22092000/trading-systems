@@ -8,16 +8,18 @@ def _vote(name, score, why):
 
 def buffett(fund: dict, fs: float):
     s = fs
-    if (fund.get("returnOnEquity") or 0) > 0.15: s += 10
-    if (fund.get("debtToEquity") or 999) < 50: s += 5
-    return _vote("Buffett (moat/quality)", min(100,s), "ROE, low debt, durable margins")
+    roe = fund.get("returnOnEquity")
+    de = fund.get("debtToEquity")
+    if roe is not None and roe > 0.15: s += 10
+    if de is not None and 0 <= de < 50: s += 5
+    return _vote("Buffett (moat/quality)", min(100, s), "ROE, low debt, durable margins")
 
 def graham(fund: dict, fs: float):
-    s = 50; pe = fund.get("trailingPE")
-    if pe and pe < 15: s += 25
-    elif pe and pe > 40: s -= 25
-    if (fund.get("debtToEquity") or 999) < 100: s += 10
-    return _vote("Graham (margin of safety)", max(0,min(100,s)), f"PE={pe}")
+    s = 50; pe = fund.get("trailingPE"); de = fund.get("debtToEquity")
+    if pe is not None and 0 < pe < 15: s += 25
+    elif pe is not None and (pe > 40 or pe < 0): s -= 25
+    if de is not None and 0 <= de < 100: s += 10
+    return _vote("Graham (margin of safety)", max(0, min(100, s)), f"PE={pe}")
 
 def lynch(fund: dict, fs: float):
     s = 50; rg, pe = fund.get("revenueGrowth"), fund.get("trailingPE")

@@ -9,6 +9,9 @@ Subcommands:
     python run.py backtest IN|US [--full] [--walk-forward] [--years N]
                          [--cost-mult X]   (default: core 20, 2y, 1x costs;
                           --full = 500, slow, survivorship-biased)
+    python run.py evaluate IN|US [--full] [--years N]
+                         statistical tearsheet: DSR, bootstrap CI, 1x/2x cost
+                         sensitivity, random-entry Monte Carlo, calibration
     python run.py paper IN|US      paper portfolio + shadow-veto report
     python run.py quote TICKER...  near-real-time quote + timestamp + age
     python run.py swarm IN|US [--core] [--top N]
@@ -41,11 +44,44 @@ def cmd_scan(market, full=True, as_json=False, record_signals=True, top=40):
         heartbeat(f"scan {market} {stats.get('total_secs')}s")
     except Exception:
         pass
+    turb = stats.get("turbulence") or {}
+    turb_str = (f" | turb {turb.get('turbulence')}"
+                f"{' BLOCKED' if turb.get('blocked') else ''}"
+                if turb.get("threshold") is not None else "")
     print(f"{market} scan: universe {stats['universe']} | fetched "
           f"{stats['fetched']} | errors {stats['errors']} | liquid "
           f"{stats['eligible']} | shortlist {stats['shortlist']} | "
           f"{stats['total_secs']}s (fetch {stats['fetch_secs']}s) | "
-          f"market {'open' if stats['market_open'] else 'closed'}")
+          f"market {'open' if stats['market_open'] else 'closed'}{turb_str}")
+    returns_map = {}
+    if record_signals:
+        from core.data import ohlcv
+        # NOFX execution priority: check exits on held positions BEFORE entries
+        held_all = (portfolio.open_positions(market)
+                    + portfolio.open_positions(market, shadow=True))
+        if held_all:
+            exit_prices = {r["ticker"]: r["entry"] for r in results
+                           if "entry" in r and r.get("ticker")}
+            for p in held_all:
+                if p["ticker"] not in exit_prices:
+                    try:
+                        exit_prices[p["ticker"]] = float(
+                            ohlcv(p["ticker"]).Close.iloc[-1])
+                    except Exception:
+                        pass
+            exited = portfolio.check_exits(market, exit_prices)
+            if exited:
+                print("exits first:", exited)
+        held_tks = [p["ticker"] for p in portfolio.open_positions(market)]
+        buy_tks = [r["ticker"] for r in results if r.get("action") == "BUY"]
+        if held_tks and buy_tks:
+            for tk in set(held_tks + buy_tks):
+                try:
+                    returns_map[tk] = list(
+                        ohlcv(tk).Close.pct_change(fill_method=None)
+                        .dropna().tail(60))
+                except Exception:
+                    pass
     shown = 0
     for r in results:
         if "error" in r:
@@ -54,7 +90,8 @@ def cmd_scan(market, full=True, as_json=False, record_signals=True, top=40):
             continue  # counted above; full list via --json
         if record_signals:
             record(r)
-            portfolio.consider_signal(r, sector=r.get("sector"))
+            portfolio.consider_signal(r, sector=r.get("sector"),
+                                      returns_map=returns_map or None)
         if as_json:
             print(json.dumps({k: v for k, v in r.items()
                               if k not in ("agents", "debate", "risk_team")},
@@ -203,6 +240,86 @@ def cmd_odds(ticker, entry=None, stop=None, target=None):
     print(f"plan entry {entry} stop {stop} target {target}")
     print(json.dumps(odds(df, entry, stop, target), indent=1))
 
+def cmd_evaluate(market, full=False, years=2, n_trials=6):
+    """Statistical evaluation harness (DSR from daily equity curve with sample
+    skew/kurtosis, bootstrap CI, cost stress, random-entry Monte Carlo,
+    confidence calibration, and Qlib cross-sectional RankIC)."""
+    import math
+    import pandas as pd
+    from core.data import ohlcv, fetch_many
+    from core.backtest import portfolio_backtest, FEES
+    from core.indicators import rsi
+    from core.evaluation import (deflated_sharpe, bootstrap_ci,
+                                 cost_sensitivity, random_entry_monte_carlo,
+                                 calibration, rank_ic_series)
+    rng = _fetch_range(years)
+    index = ohlcv("^NSEI" if market == "IN" else "^GSPC", range_=rng)
+    got = fetch_many(_universe(market, full), range_=rng, workers=10)
+    frames = {tk: df for tk, df in got.items() if not isinstance(df, Exception)}
+    end = max(df.index[-1] for df in frames.values())
+    cutoff = (end - pd.DateOffset(years=years)).strftime("%Y-%m-%d")
+    bt = portfolio_backtest(frames, market, index_df=index, signal_start=cutoff)
+    trades = bt["detail"]
+    rets = [t["return_pct"] for t in trades]
+    # Proper per-period Sharpe + skew + kurtosis from daily equity returns
+    curve = bt.get("equity_curve") or []
+    daily_rets = [curve[i] / curve[i - 1] - 1
+                  for i in range(1, len(curve)) if curve[i - 1] > 0]
+    dsr = None
+    if len(daily_rets) >= 30:
+        mu = sum(daily_rets) / len(daily_rets)
+        var = sum((r - mu) ** 2 for r in daily_rets) / len(daily_rets)
+        sd = math.sqrt(var)
+        if sd > 0:
+            sr_daily = mu / sd
+            skew = sum(((r - mu) / sd) ** 3 for r in daily_rets) / len(daily_rets)
+            kurt = sum(((r - mu) / sd) ** 4 for r in daily_rets) / len(daily_rets)
+            dsr = deflated_sharpe(sr_daily, n_trials, len(daily_rets),
+                                  skew=skew, kurtosis=kurt)
+    # Cross-sectional RankIC (20d forward, sampled every 10 bars)
+    fac_mom60, fac_dist52, fac_rsi, fwd_20 = {}, {}, {}, {}
+    for tk, df in frames.items():
+        w = df[df.index >= cutoff]
+        if len(w) < 80:
+            continue
+        c = df.Close
+        mom60_s = c / c.shift(60) - 1
+        dist52_s = c / c.rolling(252).max() - 1
+        rsi_s = rsi(c)
+        fwd_s = c.shift(-20) / c - 1
+        dates = df.index[df.index >= cutoff]
+        for dt in dates[::10]:
+            ds = str(dt.date())
+            val_f = fwd_s.loc[dt]
+            if pd.isna(val_f):
+                continue
+            fwd_20.setdefault(ds, {})[tk] = float(val_f)
+            if not pd.isna(mom60_s.loc[dt]):
+                fac_mom60.setdefault(ds, {})[tk] = float(mom60_s.loc[dt])
+            if not pd.isna(dist52_s.loc[dt]):
+                fac_dist52.setdefault(ds, {})[tk] = float(dist52_s.loc[dt])
+            if not pd.isna(rsi_s.loc[dt]):
+                fac_rsi.setdefault(ds, {})[tk] = float(rsi_s.loc[dt])
+    base_cost = (FEES[market] + 0.003) * 100  # RT fees + 0.15%/side slippage in %
+    mc_ref = next(iter(frames.values()), None)
+    mc = random_entry_monte_carlo(mc_ref, len(trades)) if mc_ref is not None else None
+    out = {
+        "market": market, "years": years, "trades": len(trades),
+        "aggregate": bt["aggregate"], "equity": bt["equity"],
+        "deflated_sharpe_daily": dsr,
+        "daily_obs": len(daily_rets),
+        "bootstrap_ci": bootstrap_ci(rets),
+        "cost_sensitivity": cost_sensitivity(trades, base_cost),
+        "random_entry_mc": mc,
+        "calibration": calibration(trades),
+        "factor_rank_ic_20d": {
+            "momentum_60d": rank_ic_series(fac_mom60, fwd_20),
+            "distance_52w_high": rank_ic_series(fac_dist52, fwd_20),
+            "rsi_14": rank_ic_series(fac_rsi, fwd_20),
+        },
+    }
+    print(json.dumps(out, indent=1, default=str))
+
 def main(argv):
     if not argv:
         print(__doc__); return 1
@@ -230,6 +347,11 @@ def main(argv):
                      walk="--walk-forward" in rest,
                      years=_opt("--years", 2, int),
                      cost_mult=_opt("--cost-mult", 1.0, float))
+    elif cmd == "evaluate":
+        def _opt(name, default, cast):
+            return cast(rest[rest.index(name) + 1]) if name in rest else default
+        cmd_evaluate(market, full="--full" in rest,
+                     years=_opt("--years", 2, int))
     elif cmd == "swarm":
         cmd_swarm(market, full="--core" not in rest,
                   top=int(rest[rest.index("--top") + 1]) if "--top" in rest else 20)

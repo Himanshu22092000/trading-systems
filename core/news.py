@@ -1,5 +1,5 @@
 """RSS news + headline sentiment (free). Cached 30 min."""
-import urllib.request, xml.etree.ElementTree as ET, os, time, json, re
+import urllib.request, xml.etree.ElementTree as ET, os, time, json, re, datetime
 CACHE = os.path.join(os.path.dirname(__file__), "..", "data", "cache")
 FEEDS = {
  "IN": ["https://www.moneycontrol.com/rss/marketreports.xml",
@@ -9,8 +9,26 @@ FEEDS = {
 }
 POS = set("surge jump rally gain profit growth beat upgrade record high strong buy order win expansion".split())
 NEG = set("fall drop crash loss decline miss downgrade weak sell fraud probe debt default cut warning".split())
+_STOPWORDS = {"the", "a", "an", "new", "and", "of", "in", "on", "at", "for", "us", "it", "inc", "ltd", "corp", "co"}
+
+def matches_keyword(headline: str, keywords: list) -> bool:
+    """Word-boundary match avoiding false positives on short words/tickers."""
+    if not keywords:
+        return False
+    for k in keywords:
+        k = (k or "").strip()
+        if not k or k.lower() in _STOPWORDS:
+            continue
+        if len(k) <= 2:
+            # Match 1-2 char tickers case-sensitively only (e.g. 'MA', 'V', 'GE')
+            if k.isupper() and re.search(rf"(?<![A-Za-z]){re.escape(k)}(?![A-Za-z])", headline):
+                return True
+        elif re.search(rf"\b{re.escape(k)}\b", headline, flags=re.IGNORECASE):
+            return True
+    return False
 
 def headlines(market: str) -> list:
+    os.makedirs(CACHE, exist_ok=True)
     path = os.path.join(CACHE, f"news_{market}.json")
     if os.path.exists(path) and time.time()-os.path.getmtime(path) < 1800:
         return json.load(open(path))
@@ -22,12 +40,19 @@ def headlines(market: str) -> list:
             out += [e.text for e in root.iter("title") if e.text][1:30]
         except Exception:
             continue
-    json.dump(out, open(path,"w")); return out
+    json.dump(out, open(path,"w"))
+    if out:
+        try:
+            from .news_classifier import archive_headlines
+            archive_headlines(market, out, datetime.date.today().isoformat())
+        except Exception:
+            pass
+    return out
 
 def sentiment_score(market: str, keywords: list = None) -> float:
     hs = headlines(market)
     if keywords:
-        hs = [h for h in hs if any(k.lower() in h.lower() for k in keywords)] or hs
+        hs = [h for h in hs if matches_keyword(h, keywords)] or hs
     pos = sum(len(POS & set(re.findall(r"[a-z]+", h.lower()))) for h in hs)
     neg = sum(len(NEG & set(re.findall(r"[a-z]+", h.lower()))) for h in hs)
     if pos+neg == 0: return 50.0

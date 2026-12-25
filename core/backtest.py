@@ -54,14 +54,15 @@ def _precompute(df: pd.DataFrame) -> dict:
     """Vectorised indicator/factor series (point-in-time by construction:
     every series at bar i uses bars <= i only)."""
     c, v = df.Close, df.Volume
-    rets = c.pct_change()
+    rets = c.pct_change(fill_method=None)
     mom = lambda n: c / c.shift(n) - 1
     return {
         "price": c, "ema20": ema(c, 20), "ema50": ema(c, 50),
         "ema200": ema(c, 200), "rsi": rsi(c), "atr": atr(df),
         "macd_hist": (ema(c, 12) - ema(c, 26)) -
                      ema(ema(c, 12) - ema(c, 26), 9),
-        "volume_z": (v - v.rolling(20).mean()) / v.rolling(20).std(),
+        "volume_z": ((v - v.rolling(20).mean())
+                     / v.rolling(20).std().replace(0, np.nan)).fillna(0.0),
         "support": df.Low.rolling(20).min(),
         "resistance": df.High.rolling(60).max(),
         "adtv": (c * v).rolling(20).mean(),
@@ -95,19 +96,20 @@ def hist_confidence(f_score: float, t_score: float) -> int:
     return max(0, min(85, round(raw)))
 
 def backtest(df: pd.DataFrame, ticker: str, market: str,
-             fundamental_score: float = None, hold_days: int = 60,
+             fundamental_score: float = None, hold_days: int = 120,
              index_df: pd.DataFrame = None, signal_start=None,
              cost_mult: float = 1.0, legacy: bool = False,
              entry_conf: int = 65, breakout_zone: bool = False,
-             max_extension: float = 0.08, trail_atr: float = 3.0,
+             max_extension: float = 0.08, trail_atr: float = 3.5,
              trail_activate_r: float = 0.0, regime_filter: bool = True,
-             scan_step: int = 5) -> dict:
+             scan_step: int = 5, target_cap_r: float = None) -> dict:
     """Options exist for walk-forward variant evidence; defaults are the
-    v2 system. legacy=True = v1 exactly (F=70, N=S=50, conf>=72,
-    breakout-zone, raw technical score)."""
+    v3 system (uncapped trailing exit: 3.5ATR trail, 120d max hold).
+    legacy=True = v1 exactly (F=70, N=S=50, conf>=72, breakout-zone,
+    3R capped target, 2ATR trail, 60d hold)."""
     if legacy:
         fundamental_score, entry_conf, breakout_zone = 70, 72, True
-        max_extension, trail_atr = None, 2.0
+        max_extension, trail_atr, hold_days, target_cap_r = None, 2.0, 60, 3.0
     p = _precompute(df)
     idx_ema50 = ema(index_df.Close, 50) if index_df is not None else None
     trades = []
@@ -122,8 +124,12 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
             i += scan_step; continue
         entry = float(df.Open.iloc[i + 1]) * (1 + slip)
         stop = entry - 2 * t["atr"]
-        target = min(max(t["resistance"], entry + 2 * (entry - stop)),
-                     entry + 3 * (entry - stop))
+        risk = entry - stop
+        if target_cap_r is None:
+            target = float("inf")
+        else:
+            target = min(max(t["resistance"], entry + 2 * risk),
+                         entry + target_cap_r * risk)
         if legacy:
             conf = signal(Candidate(ticker, market, entry, target, stop,
                                     adtv=t["adtv"]),
@@ -138,7 +144,8 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
                 f_score, flags = pit_fundamental_score(
                     ticker, market, str(df.index[i].date()))
             conf = hist_confidence(f_score, t_score)
-            rr = (target - entry) / (entry - stop) if entry > stop else 0
+            rr = 2.0 if target_cap_r is None else (
+                (target - entry) / risk if risk > 0 else 0)
             liquid = (t["adtv"] >= (5e7 if market == "IN" else 5e6)
                       and entry >= (20 if market == "IN" else 5))
             gates_ok = (conf >= entry_conf and f_score >= 55
@@ -160,7 +167,9 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
         for j in range(i + 1, min(i + 1 + hold_days, len(df))):
             bar = df.iloc[j]
             if bar.Low <= trail:
-                exit_price, exit_day, reason = trail, j, "stop"; break
+                # Realistic gap-down fill: if market opens below stop, exit at open
+                exit_price = min(float(bar.Open), trail)
+                exit_day, reason = j, "stop"; break
             if bar.High >= target:
                 exit_price, exit_day, reason = target, j, "target"; break
             if float(bar.Close) >= entry + trail_activate_r * risk:

@@ -108,6 +108,22 @@ def scan(universe: list, market: str, shortlist_n: int = SHORTLIST_N,
     else:
         ranks = {}
 
+    # Market-wide FinRL turbulence stress gate on top liquid names
+    import pandas as pd
+    from core.turbulence import turbulence_gate
+    ret_cols = {tk: stage1[tk]["df"].Close.pct_change(fill_method=None)
+                for tk in ranked[:30] if len(stage1[tk]["df"]) >= 120}
+    if len(ret_cols) >= 3:
+        ret_mat = pd.DataFrame(ret_cols).dropna()
+        turb = turbulence_gate(ret_mat.values) if len(ret_mat) >= 120 else {
+            "turbulence": 0.0, "threshold": None, "blocked": False,
+            "note": "insufficient history"}
+    else:
+        turb = {"turbulence": 0.0, "threshold": None, "blocked": False,
+                "note": "insufficient universe"}
+    for r in results:
+        r["turbulence_blocked"] = bool(turb.get("blocked"))
+
     light = [{"ticker": tk, "stage": "screened_out",
               "pre_score": stage1[tk]["pre_score"],
               "eligible": stage1[tk]["eligible"],
@@ -122,6 +138,7 @@ def scan(universe: list, market: str, shortlist_n: int = SHORTLIST_N,
             "errors": len(errors), "eligible": len(ranked),
             "shortlist": len(shortlist), "market_open": market_open,
             "sector_pods": len(sector_pods),
+            "turbulence": turb,
             "fetch_secs": round(t_fetch, 1),
             "stage2_secs": round(time.time() - t1, 1),
             "total_secs": round(time.time() - t0, 1),

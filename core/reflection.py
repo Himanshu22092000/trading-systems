@@ -72,10 +72,28 @@ def deterministic_hypothesis(stats, config):
                 "reason": "avg loss exceeds avg win: tighten trail"}
     return None
 
+def _split_half_pf(trades, mid_date):
+    def pf(rs):
+        gw = sum(r for r in rs if r > 0)
+        gl = abs(sum(r for r in rs if r <= 0))
+        return round(gw / gl, 2) if gl else None
+    h2 = [t["return_pct"] for t in trades if t.get("entry_day", "") >= mid_date]
+    return pf(h2)
+
+def recent_lessons(ticker, market=None, limit=5):
+    """TradingAgents memory pattern: pull recent closed paper-trade outcomes
+    for a ticker so analysts/digests can surface past mistakes."""
+    markets = (market,) if market else ("IN", "US")
+    rows = [t for m in markets for t in closed_trades(m)
+            if t["ticker"] == ticker and not t["shadow"]]
+    rows.sort(key=lambda t: t.get("closed") or "", reverse=True)
+    return [{"closed": t.get("closed"), "reason": t.get("reason"),
+             "return_pct": t.get("return_pct")} for t in rows[:limit]]
+
 def evidence_gate(hypothesis):
     """Backtest variant vs current defaults, core-20 5y both markets.
-    Pass only if PF improves or holds in BOTH markets. Slow (~15s);
-    Saturday reflection only, never in digest path."""
+    Pass only if overall PF >= baseline AND split-half H2 PF does not
+    worsen in BOTH markets. Slow (~15s); Saturday reflection only."""
     import pandas as pd
     from .data import fetch_many, ohlcv
     from .backtest import portfolio_backtest
@@ -92,15 +110,22 @@ def evidence_gate(hypothesis):
         index = ohlcv(idx, range_="10y")
         end = max(df.index[-1] for df in frames.values())
         cutoff = (end - pd.DateOffset(years=5)).strftime("%Y-%m-%d")
-        base = portfolio_backtest(frames, market, index_df=index,
-                                  signal_start=cutoff)["aggregate"]
-        alt = portfolio_backtest(frames, market, index_df=index,
-                                 signal_start=cutoff,
-                                 **{var: to})["aggregate"]
-        results[market] = {"base_pf": base["profit_factor"],
-                           "alt_pf": alt["profit_factor"]}
-    passed = all(r["alt_pf"] and r["base_pf"] and r["alt_pf"] >= r["base_pf"]
-                 for r in results.values())
+        mid = (end - pd.DateOffset(months=30)).strftime("%Y-%m-%d")
+        base_bt = portfolio_backtest(frames, market, index_df=index,
+                                     signal_start=cutoff)
+        alt_bt = portfolio_backtest(frames, market, index_df=index,
+                                    signal_start=cutoff, **{var: to})
+        base_pf = base_bt["aggregate"]["profit_factor"]
+        alt_pf = alt_bt["aggregate"]["profit_factor"]
+        base_h2 = _split_half_pf(base_bt["detail"], mid)
+        alt_h2 = _split_half_pf(alt_bt["detail"], mid)
+        results[market] = {"base_pf": base_pf, "alt_pf": alt_pf,
+                           "base_h2_pf": base_h2, "alt_h2_pf": alt_h2}
+    passed = all(
+        r["alt_pf"] and r["base_pf"] and r["alt_pf"] >= r["base_pf"]
+        and (r["alt_h2_pf"] is None or r["base_h2_pf"] is None
+             or r["alt_h2_pf"] >= r["base_h2_pf"])
+        for r in results.values())
     return {"passed": passed, "results": results}
 
 def reflect(agent_hypothesis=None, run_evidence=True):

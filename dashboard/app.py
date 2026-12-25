@@ -1,11 +1,12 @@
 """Local dashboard (stdlib only, read-only): python run.py dashboard
 -> http://127.0.0.1:8501  Signals, paper portfolios, shadow-veto audit,
 equity curves. Never exposed publicly; binds localhost only."""
-import sqlite3, os, sys, html
+import sqlite3, os, sys, html, json
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 DATA = os.path.join(os.path.dirname(__file__), "..", "data")
+STATE = os.path.join(os.path.dirname(__file__), "..", "state")
 
 def _rows(db, query):
     path = os.path.join(DATA, db)
@@ -19,6 +20,19 @@ def _rows(db, query):
     finally:
         c.close()
 
+def _cols(db, table):
+    return {r[1] for r in _rows(db, f"PRAGMA table_info({table})")}
+
+def _heartbeat():
+    p = os.path.join(STATE, "heartbeat.json")
+    if not os.path.exists(p):
+        return "none yet"
+    try:
+        hb = json.load(open(p))
+        return f"v{hb.get('config_version','-')} | {hb.get('ts','-')} | {hb.get('note','')}"
+    except Exception:
+        return "unreadable"
+
 def _table(headers, rows):
     trs = "".join("<tr>" + "".join(f"<td>{html.escape(str(x))}</td>"
                                    for x in r) + "</tr>" for r in rows)
@@ -26,12 +40,20 @@ def _table(headers, rows):
     return f"<table><tr>{ths}</tr>{trs}</table>" if rows else "<p>none yet</p>"
 
 def render():
+    scols = _cols("paper.db", "signals")
+    extra_cols = [c for c in ("price_source", "f_score", "t_score", "git_sha")
+                  if c in scols]
+    sel = ("ts,market,ticker,action,entry,target,stop_loss,confidence,"
+           "risk_reward,veto,status"
+           + ("," + ",".join(extra_cols) if extra_cols else ""))
     signals = _rows("paper.db",
-        "SELECT ts,market,ticker,action,entry,target,stop_loss,confidence,"
-        "risk_reward,veto,status FROM signals ORDER BY id DESC LIMIT 100")
-    sections = ["<h2>Latest signals</h2>" + _table(
-        ["Time", "Mkt", "Ticker", "Action", "Entry", "Target", "Stop",
-         "Conf", "RR", "Veto", "Status"], signals)]
+        f"SELECT {sel} FROM signals ORDER BY id DESC LIMIT 100")
+    headers = ["Time", "Mkt", "Ticker", "Action", "Entry", "Target", "Stop",
+               "Conf", "RR", "Veto", "Status"] + extra_cols
+    sections = [
+        f"<p><strong>Heartbeat:</strong> {html.escape(_heartbeat())}</p>",
+        "<h2>Latest signals</h2>" + _table(headers, signals),
+    ]
     for market, label in (("in", "India paper (Rs10L)"), ("us", "US paper ($10k)")):
         pos = _rows(f"paper_{market}.db",
             "SELECT ticker,sector,qty,entry,target,stop_loss,opened,shadow "

@@ -7,7 +7,7 @@ import numpy as np, pandas as pd
 
 def odds(df: pd.DataFrame, entry: float, stop: float, target: float,
          hold_days: int = 60, paths: int = 2000, seed: int = 19) -> dict:
-    rets = df.Close.pct_change().dropna().tail(252).values
+    rets = df.Close.pct_change(fill_method=None).dropna().tail(252).values
     if len(rets) < 60 or entry <= stop or target <= entry:
         return {"error": "insufficient history or invalid levels"}
     rng = np.random.default_rng(seed)

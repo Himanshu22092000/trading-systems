@@ -7,7 +7,8 @@ equity curve used by the drawdown halt. SQLite, separate file per market.
 """
 import os, sqlite3, datetime, json
 from .risk import (position_size, exposure_check, drawdown_state,
-                   daily_risk_budget)
+                   daily_risk_budget, correlation_check,
+                   cooldown_check, stoploss_guard)
 
 DATA = os.path.join(os.path.dirname(__file__), "..", "data")
 CAPITAL = {"IN": 1_000_000.0, "US": 10_000.0}
@@ -29,11 +30,12 @@ def _db(market):
 def open_positions(market, shadow=False):
     c = _db(market)
     cols = [r[1] for r in c.execute("PRAGMA table_info(positions)")]
-    atr_col = ",atr" if "atr" in cols else ""
-    rows = c.execute(f"SELECT id,ticker,sector,qty,entry,target,stop_loss,opened{atr_col} "
+    extra = [col for col in ("atr", "trail_only") if col in cols]
+    extra_sql = ("," + ",".join(extra)) if extra else ""
+    rows = c.execute(f"SELECT id,ticker,sector,qty,entry,target,stop_loss,opened{extra_sql} "
                      "FROM positions WHERE status='open' AND shadow=?",
                      (1 if shadow else 0,)).fetchall(); c.close()
-    keys = ["id", "ticker", "sector", "qty", "entry", "target", "stop_loss", "opened"] + (["atr"] if atr_col else [])
+    keys = ["id", "ticker", "sector", "qty", "entry", "target", "stop_loss", "opened"] + extra
     return [dict(zip(keys, r)) for r in rows]
 
 def cash(market):
@@ -47,7 +49,7 @@ def _realised(market):
                      "WHERE status='closed' AND shadow=0").fetchall(); c.close()
     return sum(q * (x - e) for q, e, x in rows)
 
-def consider_signal(sig, sector=None, prices=None):
+def consider_signal(sig, sector=None, prices=None, returns_map=None):
     """Apply runtime clamps to a signal; open a paper (or shadow) position.
     Returns dict describing what happened. Never places a real order."""
     market = sig["market"]
@@ -55,6 +57,8 @@ def consider_signal(sig, sector=None, prices=None):
               and sig.get("confidence", 100) >= 50)
     if sig["action"] != "BUY" and not shadow:
         return {"opened": False, "reason": "not_a_buy"}
+    if not shadow and sig.get("turbulence_blocked"):
+        return {"opened": False, "reason": "turbulence_stress_gate"}
     equity = mark_to_market(market, prices or {})["equity"]
     sizing = position_size(equity, sig["entry"], sig["stop_loss"])
     if not sizing.allowed:
@@ -70,10 +74,22 @@ def consider_signal(sig, sector=None, prices=None):
         c = _db(market)
         rows = c.execute("SELECT qty,entry,stop_loss FROM positions "
                          "WHERE shadow=0 AND opened LIKE ?",
-                         (today + "%",)).fetchall(); c.close()
+                         (today + "%",)).fetchall()
+        stop_rows = c.execute("SELECT ticker,closed FROM positions "
+                              "WHERE shadow=0 AND status='closed' AND reason='stop'").fetchall()
+        c.close()
         opened_today = [q * (e - sl) for q, e, sl in rows]
         reasons = daily_risk_budget(opened_today, equity,
                                     sizing.risk_amount)
+        if not reasons and stop_rows:
+            stops = [{"ticker": tk, "closed_date": cd} for tk, cd in stop_rows]
+            reasons = (cooldown_check(stops, sig["ticker"], today)
+                       or stoploss_guard(stops, today))
+    if not shadow and not reasons and returns_map and sig["ticker"] in returns_map:
+        held_rets = {p["ticker"]: returns_map[p["ticker"]]
+                     for p in held if p["ticker"] in returns_map}
+        if held_rets:
+            reasons, _ = correlation_check(returns_map[sig["ticker"]], held_rets)
     if reasons:
         return {"opened": False, "reason": ";".join(reasons)}
     dd = drawdown_state([e for _, e in equity_curve(market)])
@@ -86,10 +102,11 @@ def consider_signal(sig, sector=None, prices=None):
                           sig["ticker"])
     c = _db(market)
     cols = [r[1] for r in c.execute("PRAGMA table_info(positions)")]
-    for col in ("idem_key", "price_source", "quote_time", "atr"):
+    for col, ctype in (("idem_key", "TEXT"), ("price_source", "TEXT"),
+                       ("quote_time", "TEXT"), ("atr", "REAL"),
+                       ("trail_only", "INT")):
         if col not in cols:
-            c.execute(f"ALTER TABLE positions ADD COLUMN {col} "
-                      f"{'REAL' if col == 'atr' else 'TEXT'}")
+            c.execute(f"ALTER TABLE positions ADD COLUMN {col} {ctype}")
     if c.execute("SELECT 1 FROM positions WHERE idem_key=?",
                  (key,)).fetchone():
         c.close()
@@ -97,13 +114,13 @@ def consider_signal(sig, sector=None, prices=None):
     # Paper fill price = the signal's entry, whether live quote or
     # labelled daily close; provenance stored, idempotency unchanged.
     c.execute("INSERT INTO positions(ticker,sector,qty,entry,target,stop_loss,"
-              "opened,shadow,idem_key,price_source,quote_time,atr) "
-              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+              "opened,shadow,idem_key,price_source,quote_time,atr,trail_only) "
+              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
               (sig["ticker"], sector, sizing.quantity, sig["entry"],
                sig["target"], sig["stop_loss"],
                datetime.datetime.now().isoformat(), 1 if shadow else 0, key,
                sig.get("price_source"), sig.get("quote_time"),
-               sig.get("atr")))
+               sig.get("atr"), 1 if sig.get("trail_only") else 0))
     c.commit(); c.close()
     return {"opened": True, "shadow": shadow, "qty": sizing.quantity,
             "value": sizing.position_value, "risk": sizing.risk_amount}
@@ -125,15 +142,16 @@ def check_exits(market, prices):
             if price is None:
                 continue
             if price <= p["stop_loss"]:
-                close_position(market, p["id"], p["stop_loss"], "stop")
+                # Gap-down fill realism: fill at actual lower price, never above market
+                close_position(market, p["id"], min(price, p["stop_loss"]), "stop")
                 closed.append((p["ticker"], "stop", shadow))
-            elif price >= p["target"]:
+            elif (not p.get("trail_only")) and price >= p["target"]:
                 close_position(market, p["id"], p["target"], "target")
                 closed.append((p["ticker"], "target", shadow))
             elif p.get("atr"):
-                # 3ATR trailing stop (backtest v2 evidence: wider trail
-                # raised PF in both markets; paper must match backtest)
-                new_stop = max(p["stop_loss"], price - 3 * p["atr"])
+                # 3.5ATR trailing stop (v3 evidence: uncapped trailing exit
+                # improved PF, H1/H2, 2x costs, WF, and calibration in IN & US)
+                new_stop = max(p["stop_loss"], price - 3.5 * p["atr"])
                 if new_stop > p["stop_loss"]:
                     c = _db(market)
                     c.execute("UPDATE positions SET stop_loss=? WHERE id=?",
@@ -144,8 +162,9 @@ def mark_to_market(market, prices, note=""):
     positions = open_positions(market)
     holdings_value = sum(p["qty"] * prices.get(p["ticker"], p["entry"])
                          for p in positions)
-    equity = round(cash(market) + holdings_value, 2)
-    return {"market": market, "equity": equity, "cash": cash(market),
+    c_now = cash(market)
+    equity = round(c_now + holdings_value, 2)
+    return {"market": market, "equity": equity, "cash": c_now,
             "holdings_value": round(holdings_value, 2),
             "open_positions": len(positions),
             "pnl_pct": round((equity / CAPITAL[market] - 1) * 100, 2)}

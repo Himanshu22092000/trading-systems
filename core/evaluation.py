@@ -46,9 +46,11 @@ def purged_walk_forward(n_bars, train=504, embargo=20, test=126):
         start += test
     return splits
 
-def deflated_sharpe(sharpe, n_trials, n_obs, skew=0.0, kurtosis=3.0):
-    """Bailey & Lopez de Prado DSR approximation: probability the true
-    Sharpe > 0 after accounting for multiple testing. <0.95 = not proven."""
+def deflated_sharpe(sharpe, n_trials, n_obs, skew=0.0, kurtosis=3.0, sr_std=None):
+    """Bailey & Lopez de Prado (2014) DSR: probability the true Sharpe > 0
+    after adjusting for multiple testing, sample length, and non-normality.
+    Pass per-period (e.g. daily) Sharpe. When sr_std (std of trial Sharpes)
+    is omitted, uses the i.i.d. null std = 1/sqrt(n_obs - 1)."""
     if n_obs < 30 or n_trials < 1:
         return None
     from math import erf, sqrt, log
@@ -78,7 +80,8 @@ def deflated_sharpe(sharpe, n_trials, n_obs, skew=0.0, kurtosis=3.0):
         q = p - 0.5; r = q*q
         return (((((a[0]*r+a[1])*r+a[2])*r+a[3])*r+a[4])*r+a[5])*q / \
                (((((b[0]*r+b[1])*r+b[2])*r+b[3])*r+b[4])*r+1)
-    sr0 = (1-z)*phi_inv(1-1/n_trials) + z*phi_inv(1-1/(n_trials*math.e)) \
+    scale = sr_std if sr_std is not None else 1.0 / sqrt(n_obs - 1)
+    sr0 = scale * ((1-z)*phi_inv(1-1/n_trials) + z*phi_inv(1-1/(n_trials*math.e))) \
         if n_trials > 1 else 0.0
     denom = sqrt(max(1e-9, 1 - skew*sharpe + (kurtosis-1)/4*sharpe**2))
     dsr = 0.5*(1+erf((sharpe-sr0)*sqrt(n_obs-1)/denom/sqrt(2)))
