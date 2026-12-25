@@ -20,8 +20,19 @@ def ohlcv(ticker: str, range_="1y", max_age_h=12, pace=True) -> pd.DataFrame:
     if os.path.exists(path) and time.time() - os.path.getmtime(path) < max_age_h*3600:
         return pd.read_csv(path, index_col=0, parse_dates=True)
     # quote(): NSE symbols like M&M.NS / ARE&M.NS break unquoted URLs
-    url = ("https://query1.finance.yahoo.com/v8/finance/chart/"
-           f"{urllib.parse.quote(ticker, safe='^.-')}?range={range_}&interval=1d")
+    base = ("https://query1.finance.yahoo.com/v8/finance/chart/"
+            f"{urllib.parse.quote(ticker, safe='^.-')}")
+    yrs = int(range_[:-1]) if range_.endswith("y") and range_[:-1].isdigit() else 0
+    if yrs > 10:
+        # Yahoo caps range at 10y for daily bars (range=max silently
+        # returns MONTHLY bars — verified 25 Dec 2026); period1/period2
+        # gives true daily history beyond 10y.
+        import datetime as _dt
+        p2 = int(_dt.datetime.now(_dt.timezone.utc).timestamp())
+        p1 = p2 - int(yrs * 365.25 * 86400)
+        url = f"{base}?period1={p1}&period2={p2}&interval=1d"
+    else:
+        url = f"{base}?range={range_}&interval=1d"
     res = _get(url)["chart"]["result"][0]
     q = res["indicators"]["quote"][0]
     df = pd.DataFrame({"Open": q["open"], "High": q["high"], "Low": q["low"],

@@ -172,3 +172,50 @@ the technical pillar is negative — the 2-week paper test + Saturday
 reflection must decide whether the live F/N/S pillars rescue it.
 Paper only. No parameter was tuned on the full sample and claimed
 as edge; adopted defaults are documented above with split-half data.
+
+---
+
+# Thorough timeframe matrix — 25 Dec 2026 (1y / 2-5y / 5-10y)
+
+User request: backtest 1y, 2-5y, 5-10y. Windows 1/2/3/5/7/10y ending
+24 Dec 2026, core 20/market (500-name backtest infeasible: US EDGAR PIT
+per scan point; survivorship would be worse). Current v2 system, no
+parameter tuning for this run. Swarm quorum is NOT in the backtest path
+(live scan only) — backtest = engine + gates, so live BUYs are a subset.
+Fetch extended beyond Yahoo's 10y daily cap via period1/period2
+(range=max silently returns monthly bars — bug avoided); 12y fetched so
+warmup precedes the 10y window. Coverage: IN 20/20 fetched, 19/20 full
+warmup at 10y (HAL listed Apr 2018, joins late); US 20/20 everywhere.
+
+| Mkt | Win | Trades | Win% | PF | Equity | CAGR | Sharpe | MaxDD | Exposure | Index B&H | EW B&H | 2x-cost Equity/PF |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| IN | 1y | 97 | 28.9 | 0.63 | -7.1% | -6.9% | -0.91 | 9.8% | 44% | -3.3% | -3.7% | -10.7% / 0.54 |
+| IN | 2y | 206 | 30.6 | 0.65 | -11.9% | -5.9% | -0.75 | 12.9% | 52% | +6.5% | +5.2% | -20.2% / 0.52 |
+| IN | 3y | 361 | 36.3 | 1.01 | +1.0% | +0.3% | 0.08 | 22.1% | 56% | +17.9% | +25.8% | -12.9% / 0.84 |
+| IN | 5y | 652 | 39.9 | 1.24 | +13.5% | +2.5% | 0.33 | 22.0% | 55% | +48.7% | +128.7% | -6.8% / 1.02 |
+| IN | 7y | 972 | 40.8 | 1.40 | +69.5% | +7.6% | 0.82 | 22.0% | 57% | +107.0% | +300.7% | +17.1% / 1.15 |
+| IN | 10y | 1343 | 39.8 | 1.31 | +87.0% | +6.2% | 0.70 | 22.0% | 58% | +219.7% | +673.1% | +20.5% / 1.10 |
+| US | 1y | 83 | 37.3 | 1.09 | +2.0% | +2.0% | 0.32 | 5.2% | 43% | +7.2% | +12.2% | -4.0% / 0.84 |
+| US | 2y | 176 | 33.5 | 1.02 | -0.8% | -0.4% | -0.02 | 8.3% | 46% | +23.0% | +22.8% | -10.4% / 0.83 |
+| US | 3y | 312 | 38.5 | 1.19 | +11.9% | +3.7% | 0.50 | 8.3% | 53% | +55.6% | +71.5% | -1.6% / 1.02 |
+| US | 5y | 448 | 36.4 | 1.18 | +21.0% | +3.8% | 0.49 | 9.0% | 49% | +55.1% | +106.9% | -0.3% / 1.00 |
+| US | 7y | 655 | 37.1 | 1.27 | +42.4% | +5.0% | 0.58 | 17.9% | 52% | +130.5% | +310.3% | +7.5% / 1.08 |
+| US | 10y | 956 | 38.5 | 1.31 | +71.8% | +5.4% | 0.65 | 17.9% | 53% | +227.5% | +678.6% | +22.8% / 1.14 |
+
+Walk-forward 10y (fold-reset): IN 1593 trades PF 1.20 win 41.9%;
+US 1130 trades PF 1.27 win 42.2%.
+Split-half 10y PF: IN first5y 1.38 -> last5y 1.21; US 1.46 -> 1.19.
+Per-year PF (10y run): IN strong 2017/2020/2023 (1.64/2.12/2.06),
+weak 2018/2019/2025/2026 (0.68/0.82/0.71/0.61); US strong
+2017/2019/2020/2023 (2.10/1.76/1.86/2.23), weak 2018/2022
+(0.79/0.57, both index-down years), 2026 0.92.
+
+Reading: longer windows look better because they include the strong
+2017-2024 trend regimes; the edge is decaying (split-half PF down both
+markets, IN last 2y PF 0.65, US 1-2y ~breakeven at 1x, negative at 2x).
+System trails index buy-hold on return in EVERY window (partly ~50%
+exposure), with lower drawdown than a fully-invested book in US, worse
+in IN. Survivorship bias grows with window length (today's core 20;
+EW B&H +673%/+679% at 10y shows how flattered the universe is), IN
+fundamentals are a labelled proxy, news/sentiment absent in history,
+swarm quorum untested historically. Paper only.

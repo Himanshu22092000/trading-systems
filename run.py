@@ -86,7 +86,10 @@ def cmd_scan(market, full=True, as_json=False, record_signals=True, top=40):
 def _fetch_range(years):
     # Fetch extra history so the 200-bar indicator warmup sits BEFORE the
     # signal window; Yahoo valid ranges include 2y/3y/5y/10y (verified
-    # 25 Dec 2026). 2-3y windows fetch 5y, 5y window fetches 10y.
+    # 25 Dec 2026). 2-3y windows fetch 5y, 5-7y fetch 10y, 8y+ fetch
+    # years+2 via period params (daily bars beyond Yahoo's 10y range cap).
+    if years >= 8:
+        return f"{years + 2}y"
     return "10y" if years >= 5 else "5y"
 
 def cmd_backtest(market, full=False, walk=False, years=2, cost_mult=1.0, legacy=False):
