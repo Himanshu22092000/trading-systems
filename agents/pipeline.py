@@ -14,9 +14,25 @@ from .risk_team import risk_review
 from .portfolio_manager import portfolio_decision
 
 def run_pipeline(ticker: str, market: str, llm=None,
-                 capital: float = None, held: list = None) -> dict:
+                 capital: float = None, held: list = None,
+                 quote: dict = None, market_open: bool = None) -> dict:
     df = ohlcv(ticker)
     tech = technicals(df)
+    # Near-real-time entry: live Yahoo 1m quote only when the market is
+    # open and the quote is fresh (<20m; NSE may lag ~15m). Otherwise
+    # the daily close, labelled by date — never silently "real-time".
+    from core.calendar import is_market_open
+    from core.live import live_quote, resolve_entry
+    if market_open is None:
+        market_open = is_market_open(market)
+    if quote is None and market_open:
+        try:
+            quote = live_quote(ticker)
+        except Exception:
+            quote = None  # stale-feed penalty via resolve_entry
+    priced = resolve_entry(market, tech["price"], df.index[-1].date(),
+                           quote, market_open)
+    tech = dict(tech, price=priced["entry"])
     fund = fundamentals(ticker)
     fac = factors(df)
     reports = {
@@ -32,7 +48,8 @@ def run_pipeline(ticker: str, market: str, llm=None,
                     reports["technical"]["score"],
                     reports["news"]["score"],
                     reports["sentiment"]["score"],
-                    debate_modifier=debate["debate_modifier"])
+                    debate_modifier=debate["debate_modifier"],
+                    stale_feeds=priced["stale_feeds"])
     candidate = Candidate(ticker, market, proposal["entry"], proposal["target"],
                           proposal["stop_loss"], adtv=tech["adtv"],
                           red_flags=reports["fundamentals"]["red_flags"])
@@ -50,6 +67,10 @@ def run_pipeline(ticker: str, market: str, llm=None,
         "technical_score": reports["technical"]["score"],
         "rsi": round(tech["rsi"], 1), "name": fund.get("shortName"),
         "sector": fund.get("sector"),
+        "price_source": priced["price_source"],
+        "quote_time": priced["quote_time"],
+        "quote_age_seconds": priced["quote_age_seconds"],
+        "price_label": priced["price_label"],
         "committee": com["committee_score"],
         "votes": [(v["agent"], v["signal"]) for v in com["votes"]],
         "agents": reports, "debate": debate, "proposal": proposal,

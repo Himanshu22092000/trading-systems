@@ -7,6 +7,7 @@ Subcommands:
     python run.py backtest IN|US [--full] [--walk-forward] [--years N]
                          [--cost-mult X]   (default: core 20, 2y, 1x costs)
     python run.py paper IN|US      paper portfolio + shadow-veto report
+    python run.py quote TICKER...  near-real-time quote + timestamp + age
     python run.py calendar IN|US
     python run.py dashboard        local dashboard on 127.0.0.1:8501
 Signals + paper only. No broker orders anywhere.
@@ -35,6 +36,7 @@ def cmd_scan(market, full=False, as_json=False, record_signals=True):
                              default=str))
         else:
             print(f"{r['ticker']:14} {r['action']:4} entry {r['entry']} "
+                  f"[{r.get('price_label', 'daily close')}] "
                   f"target {r['target']} stop {r['stop_loss']} "
                   f"conf {r['confidence']}/100 RR {r['risk_reward']} "
                   f"rank {r.get('composite_rank','-')} "
@@ -101,12 +103,28 @@ def cmd_paper(market):
     print("shadow veto audit:",
           json.dumps(portfolio.shadow_report(market, prices), indent=1))
 
+def cmd_quote(tickers):
+    from core.live import live_quotes, format_age
+    from core.calendar import is_market_open
+    print(f"market open: IN={is_market_open('IN')} US={is_market_open('US')} "
+          f"(Yahoo 1m; US ~real-time, NSE may lag ~15m)")
+    for tk, q in live_quotes(tickers).items():
+        if q is None:
+            print(f"{tk:14} ERROR quote unavailable"); continue
+        state = "fresh" if q["is_fresh"] else "STALE/closed"
+        print(f"{tk:14} {q['price']}  @{q['market_time'][:19]}Z  "
+              f"{format_age(q['age_seconds'])}  [{state}, {q['source']}]")
+
 def main(argv):
     if not argv:
         print(__doc__); return 1
     if argv[0].upper() in ("IN", "US"):  # original digest invocation
         cmd_scan(argv[0].upper()); return 0
     cmd, rest = argv[0], argv[1:]
+    if cmd == "quote":
+        if not rest:
+            print(__doc__); return 1
+        cmd_quote(rest); return 0
     market = rest[0].upper() if rest else "IN"
     if cmd == "scan":
         cmd_scan(market, full="--full" in rest, as_json="--json" in rest)

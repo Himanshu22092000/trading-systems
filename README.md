@@ -16,6 +16,7 @@ python3 -m venv .venv && .venv/bin/pip install pandas numpy yfinance
 .venv/bin/python run.py backtest IN --walk-forward
 .venv/bin/python run.py paper IN      # paper book + shadow-veto audit
 .venv/bin/python run.py calendar US   # trading-day / holiday check
+.venv/bin/python run.py quote RELIANCE.NS NVDA   # near-real-time quote + age
 .venv/bin/python run.py dashboard     # http://127.0.0.1:8501 (local only)
 for t in tests/test_*.py; do .venv/bin/python $t; done
 ```
@@ -64,3 +65,33 @@ Yahoo chart API + yfinance fundamentals (live only, never backtest),
 SEC EDGAR XBRL companyfacts (US PIT, filed-date fenced), RSS news
 (Moneycontrol/ET, Yahoo/MarketWatch) archived daily. Disk-cached,
 rate-limit polite.
+
+## Near-real-time pricing (25 Dec 2026)
+`core/live.py` pulls Yahoo 1-minute chart quotes (`regularMarketPrice`
++ `regularMarketTime`), 60s in-memory cache only, no disk cache.
+**Honest delay limits:** this is not a broker tick feed. Yahoo US
+quotes are typically real-time; NSE quotes are often ~15 minutes
+delayed (delay during live hours not yet measured — added on a market
+holiday). So every price is labelled with its timestamp/age, never
+bare "real-time": scan lines show `[yahoo_1m @…Z (40s old)]` or
+`[price@2026-12-24 close]`. Entry uses the live quote only when the
+market is open (session calendar, DST-aware) AND the quote is fresh
+(<20 min, accommodating the NSE lag); market open but quote
+stale/missing costs one stale-feed confidence penalty; market closed
+uses the labelled daily close with no penalty. Signal records and
+paper fills store `price_source` + `quote_time`; idempotency unchanged.
+
+Future broker feeds (owner's only brokers: INDmoney + Groww; neither
+wired into this repo, no keys, no orders authorised):
+- **INDmoney MCP** (`market:read`, already connected agent-side):
+  Indian/US market data readable by the digest agent for cross-checking
+  quotes; not a repo dependency — the repo must run standalone/free.
+  INDstocks API needs daily token handling and is an order API;
+  not used.
+- **Groww MCP** (`https://mcp.groww.in/mcp`, official, OAuth): live
+  NSE/BSE quotes/LTP/depth + candles per public docs (checked
+  25 Dec 2026, tools unverified without connecting). Would fix the
+  NSE delay, but requires the owner to connect/approve it first;
+  token reportedly lasts a day, so scheduled digests would need a
+  daily re-auth path. Groww API keys likewise not requested.
+Until then Yahoo 1m is the built-in feed, with timestamps shown.

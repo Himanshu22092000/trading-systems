@@ -73,17 +73,22 @@ def consider_signal(sig, sector=None, prices=None):
                           sig["ticker"])
     c = _db(market)
     cols = [r[1] for r in c.execute("PRAGMA table_info(positions)")]
-    if "idem_key" not in cols:
-        c.execute("ALTER TABLE positions ADD COLUMN idem_key TEXT")
+    for col in ("idem_key", "price_source", "quote_time"):
+        if col not in cols:
+            c.execute(f"ALTER TABLE positions ADD COLUMN {col} TEXT")
     if c.execute("SELECT 1 FROM positions WHERE idem_key=?",
                  (key,)).fetchone():
         c.close()
         return {"opened": False, "reason": "duplicate_idempotency_key"}
+    # Paper fill price = the signal's entry, whether live quote or
+    # labelled daily close; provenance stored, idempotency unchanged.
     c.execute("INSERT INTO positions(ticker,sector,qty,entry,target,stop_loss,"
-              "opened,shadow,idem_key) VALUES(?,?,?,?,?,?,?,?,?)",
+              "opened,shadow,idem_key,price_source,quote_time) "
+              "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
               (sig["ticker"], sector, sizing.quantity, sig["entry"],
                sig["target"], sig["stop_loss"],
-               datetime.datetime.now().isoformat(), 1 if shadow else 0, key))
+               datetime.datetime.now().isoformat(), 1 if shadow else 0, key,
+               sig.get("price_source"), sig.get("quote_time")))
     c.commit(); c.close()
     return {"opened": True, "shadow": shadow, "qty": sizing.quantity,
             "value": sizing.position_value, "risk": sizing.risk_amount}

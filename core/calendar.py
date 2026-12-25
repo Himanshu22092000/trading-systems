@@ -36,3 +36,22 @@ def market_status(market: str, day: datetime.date = None) -> dict:
             "trading_day": is_trading_day(market, day),
             "early_close": day.isoformat() in US_EARLY_CLOSE if market == "US" else False,
             "next_trading_day": next_trading_day(market, day).isoformat()}
+
+# --- intraday session check (for live-quote use) -------------------------
+# IN: 09:15-15:30 Asia/Kolkata. US: 09:30-16:00 America/New_York
+# (13:00 on early-close days). zoneinfo handles DST; never hardcode UTC-5.
+SESSIONS = {"IN": ("Asia/Kolkata", datetime.time(9, 15), datetime.time(15, 30)),
+            "US": ("America/New_York", datetime.time(9, 30), datetime.time(16, 0))}
+
+def is_market_open(market: str, now: datetime.datetime = None) -> bool:
+    from zoneinfo import ZoneInfo
+    tz_name, opens, closes = SESSIONS[market]
+    tz = ZoneInfo(tz_name)
+    local = (now.astimezone(tz) if now and now.tzinfo
+             else (now.replace(tzinfo=tz) if now
+                   else datetime.datetime.now(tz)))
+    if not is_trading_day(market, local.date()):
+        return False
+    if market == "US" and local.date().isoformat() in US_EARLY_CLOSE:
+        closes = datetime.time(13, 0)
+    return opens <= local.time() < closes
