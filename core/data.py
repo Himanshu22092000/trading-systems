@@ -12,7 +12,11 @@ def _get(url):
         return json.load(r)
 
 def ohlcv(ticker: str, range_="1y", max_age_h=12) -> pd.DataFrame:
-    path = os.path.join(CACHE, f"{ticker.replace('.','_')}.csv")
+    # Cache is range-aware: a cached 1y file must never silently serve a
+    # 5y backtest request (bug found 25 Dec 2026). Default 1y keeps the
+    # original filename so digest scans reuse their cache.
+    suffix = "" if range_ == "1y" else f"_{range_}"
+    path = os.path.join(CACHE, f"{ticker.replace('.','_')}{suffix}.csv")
     if os.path.exists(path) and time.time() - os.path.getmtime(path) < max_age_h*3600:
         return pd.read_csv(path, index_col=0, parse_dates=True)
     url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"

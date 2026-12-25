@@ -4,7 +4,8 @@ Backward compatible (scheduled digests depend on this):
     python run.py IN|US            scan core universe, record, print
 Subcommands:
     python run.py scan IN|US [--full] [--json]
-    python run.py backtest IN|US [--full] [--walk-forward]
+    python run.py backtest IN|US [--full] [--walk-forward] [--years N]
+                         [--cost-mult X]   (default: core 20, 2y, 1x costs)
     python run.py paper IN|US      paper portfolio + shadow-veto report
     python run.py calendar IN|US
     python run.py dashboard        local dashboard on 127.0.0.1:8501
@@ -40,26 +41,49 @@ def cmd_scan(market, full=False, as_json=False, record_signals=True):
                   f"{' '.join(r['veto_reasons'])}")
     return results
 
-def cmd_backtest(market, full=False, walk=False):
+def _fetch_range(years):
+    # Fetch extra history so the 200-bar indicator warmup sits BEFORE the
+    # signal window; Yahoo valid ranges include 2y/3y/5y/10y (verified
+    # 25 Dec 2026). 2-3y windows fetch 5y, 5y window fetches 10y.
+    return "10y" if years >= 5 else "5y"
+
+def cmd_backtest(market, full=False, walk=False, years=2, cost_mult=1.0):
+    import pandas as pd
     from core.data import ohlcv
-    from core.backtest import portfolio_backtest, walk_forward
-    index = ohlcv("^NSEI" if market == "IN" else "^GSPC", range_="2y")
+    from core.backtest import portfolio_backtest, walk_forward, benchmarks
+    rng = _fetch_range(years)
+    index = ohlcv("^NSEI" if market == "IN" else "^GSPC", range_=rng)
     frames = {}
-    for tk in _universe(market, full)[:8]:
+    for tk in _universe(market, full):
         try:
-            frames[tk] = ohlcv(tk, range_="2y")
+            frames[tk] = ohlcv(tk, range_=rng)
         except Exception as e:
             print(tk, "ERROR", e)
+    end = max(df.index[-1] for df in frames.values())
+    cutoff = (end - pd.DateOffset(years=years)).strftime("%Y-%m-%d")
+    print(f"{market} backtest: {len(frames)} tickers, signal window "
+          f"{cutoff} -> {end.date()} ({years}y, fetch {rng} for warmup), "
+          f"costs {cost_mult}x")
     if walk:
+        agg = []
         for tk, df in frames.items():
-            r = walk_forward(df, tk, market, index_df=index)
+            r = walk_forward(df, tk, market, index_df=index,
+                             cost_mult=cost_mult)
+            agg.append(r)
             print(tk, "folds", r["folds"], "fold returns %",
                   r["fold_returns_pct"], "aggregate", r["aggregate"])
+        from core.metrics import trade_metrics
+        all_trades = [t for r in agg for t in r["detail"]
+                      if t["entry_day"] >= cutoff]
+        print("WALK-FORWARD aggregate (window only):",
+              json.dumps(trade_metrics(all_trades)))
     else:
-        r = portfolio_backtest(frames, market, index_df=index)
+        r = portfolio_backtest(frames, market, index_df=index,
+                               signal_start=cutoff, cost_mult=cost_mult)
         print(json.dumps({k: r[k] for k in
-                          ("per_ticker", "aggregate", "equity", "note")},
-                         indent=1))
+                          ("per_ticker", "aggregate", "equity",
+                           "sharpe_trades", "note")}, indent=1))
+        print("benchmarks:", json.dumps(benchmarks(frames, index, cutoff)))
 
 def cmd_paper(market):
     from core import portfolio
@@ -87,8 +111,12 @@ def main(argv):
     if cmd == "scan":
         cmd_scan(market, full="--full" in rest, as_json="--json" in rest)
     elif cmd == "backtest":
+        def _opt(name, default, cast):
+            return cast(rest[rest.index(name) + 1]) if name in rest else default
         cmd_backtest(market, full="--full" in rest,
-                     walk="--walk-forward" in rest)
+                     walk="--walk-forward" in rest,
+                     years=_opt("--years", 2, int),
+                     cost_mult=_opt("--cost-mult", 1.0, float))
     elif cmd == "paper":
         cmd_paper(market)
     elif cmd == "calendar":

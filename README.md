@@ -49,17 +49,15 @@ never qualifies: the fundamentals gate is absolute.
 - `upstream/` — reference clones of the 10 repos (gitignored, not run)
 
 ## Honest backtest tearsheet (25 Dec 2026) — edge NOT proven
-2y window, falling market for test names (NVDA −21%, Reliance −11%
-buy-hold). Mechanical v1 lost heavily; regime filter + confidence ≥72 +
-breakout-zone entries + trailing stop cut losses from −69% to ≈−22%
-sum across 8 names — **still negative**. US portfolio backtest after
-expansion: 6 trades, win rate 16.7%, total −21.5% trade-sum (−2.1% at
-10% notional/trade), profit factor 0.07. Known limitations: backtest
-fundamental score fixed at 70 (EDGAR PIT now available for US, not yet
-wired into the backtest loop; India has no free PIT source, 45d lag
-rule), survivorship bias in today's large-cap universe, no historical
-news archive yet (archiving starts now). **Paper only until forward
-results + RankIC/WF/DSR standards in docs/REFERENCES.md are met.**
+Full matrix in `docs/BACKTEST.md` (IN+US × 2/3/5y, core 20, 1x/2x
+costs, walk-forward 5y). **Trails index buy-hold in every window.**
+Trade-sum at 1x costs: IN 2y −70.9% (87 trades, PF 0.65), IN 3y
+−103.6%, IN 5y +26.6% (PF 1.05) vs Nifty +48.7%; US 2y +17.3%,
+US 3y +83.6% (PF 1.21), US 5y +12.3% vs S&P +55.1%. **Every cell
+negative at 2x costs.** Known limitations: backtest fundamental score
+fixed at 70 (EDGAR PIT not yet wired into backtest loop; India no
+free PIT), news/sentiment neutral in history, survivorship bias.
+**Paper only until forward results prove edge.**
 
 ## Data (free)
 Yahoo chart API + yfinance fundamentals (live only, never backtest),
