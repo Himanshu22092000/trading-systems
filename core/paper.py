@@ -12,16 +12,22 @@ def _db():
 def record(sig: dict):
     c = _db()
     cols = [r[1] for r in c.execute("PRAGMA table_info(signals)")]
-    for col in ("price_source", "quote_time"):
+    for col in ("price_source", "quote_time", "swarm_consensus"):
         if col not in cols:  # migrate pre-live-quote ledgers in place
             c.execute(f"ALTER TABLE signals ADD COLUMN {col} TEXT")
+    swarm = sig.get("swarm") or {}
     c.execute("INSERT INTO signals(ts,market,ticker,action,entry,target,stop_loss,"
-              "confidence,risk_reward,veto,price_source,quote_time) "
-              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+              "confidence,risk_reward,veto,price_source,quote_time,swarm_consensus) "
+              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
               (datetime.datetime.now().isoformat(), sig["market"], sig["ticker"],
                sig["action"], sig["entry"], sig["target"], sig["stop_loss"],
                sig["confidence"], sig["risk_reward"], json.dumps(sig["veto_reasons"]),
-               sig.get("price_source"), sig.get("quote_time")))
+               sig.get("price_source"), sig.get("quote_time"),
+               json.dumps({k: swarm.get(k) for k in
+                           ("action", "quorum", "quorum_met",
+                            "consensus_confidence", "agreement",
+                            "dissent", "votes")}, default=str)
+               if swarm else None))
     c.commit(); c.close()
 def open_signals():
     c = _db(); rows = c.execute("SELECT * FROM signals WHERE status='open'").fetchall()

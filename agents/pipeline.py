@@ -1,6 +1,9 @@
-"""Full pipeline for one ticker: analysts -> debate -> trader -> risk -> PM.
-Returns the same signal dict shape the digest CLI has always printed, plus
-the full agent trace for explainability / immutable signal records."""
+"""Swarm pipeline for one ticker: analyst/persona pods fan out in
+parallel, bull/bear debate, then trader -> risk -> PM gatekeepers, and
+a swarm consensus (quorum + dissent penalty) that can only downgrade.
+Returns the same signal dict shape the digest CLI has always printed,
+plus the full agent trace and structured swarm votes for audit.
+See docs/SWARM.md."""
 from core.data import ohlcv, fundamentals
 from core.indicators import technicals
 from core.factors import factors
@@ -16,7 +19,8 @@ from .portfolio_manager import portfolio_decision
 def run_pipeline(ticker: str, market: str, llm=None,
                  capital: float = None, held: list = None,
                  quote: dict = None, market_open: bool = None,
-                 df=None, fund: dict = None) -> dict:
+                 df=None, fund: dict = None,
+                 parallel_pods: bool = True) -> dict:
     if df is None:
         df = ohlcv(ticker)
     tech = technicals(df)
@@ -38,12 +42,37 @@ def run_pipeline(ticker: str, market: str, llm=None,
     if fund is None:
         fund = fundamentals(ticker)
     fac = factors(df)
-    reports = {
-        "fundamentals": fundamentals_analyst(fund),
-        "technical": technical_analyst(tech, fac),
-        "news": news_analyst(market, ticker, fund.get("shortName") or ""),
-        "sentiment": sentiment_analyst(market),
+    # Analyst pod: four independent agents in parallel. A failed agent
+    # abstains with a neutral 50 report instead of crashing the scan;
+    # the abstention is visible in the swarm votes.
+    from core.swarm import run_pods, abstain as swarm_abstain
+    tasks = {
+        "fundamentals": lambda: fundamentals_analyst(fund),
+        "technical": lambda: technical_analyst(tech, fac),
+        "news": lambda: news_analyst(market, ticker, fund.get("shortName") or ""),
+        "sentiment": lambda: sentiment_analyst(market),
     }
+    if parallel_pods:
+        pod = run_pods(tasks, workers=4, timeout=30)
+    else:
+        # Scan path: parallelism is across names (sector pods), so
+        # agents run inline here to avoid nested-thread overhead.
+        # Same votes/consensus either way — determinism test covers it.
+        pod = {}
+        for name, fn in tasks.items():
+            try:
+                pod[name] = fn()
+            except Exception as e:
+                pod[name] = e
+    reports, abstentions = {}, []
+    for name, r in pod.items():
+        if isinstance(r, Exception):
+            abstentions.append(swarm_abstain(name, "analyst", ticker, r))
+            reports[name] = {"agent": name, "score": 50.0, "stance": "neutral",
+                             "evidence": [f"abstain: {str(r)[:80]}"],
+                             "red_flags": []}
+        else:
+            reports[name] = r
     com = committee(fund, reports["fundamentals"]["score"], fac)
     debate = bull_bear_debate(reports, com, llm=llm)
     proposal = trader_proposal(tech, debate)
@@ -59,6 +88,26 @@ def run_pipeline(ticker: str, market: str, llm=None,
                           extended=tech["price"] > tech["ema20"] * 1.08)
     risk = risk_review(candidate, scores, proposal)
     out = signal(candidate, scores, proposed=proposal["proposed_action"])
+    # Swarm consensus: structured votes from every pod + gatekeeper.
+    # Quorum failure downgrades BUY -> HOLD; it can never upgrade past
+    # the hard veto (veto_reasons feed the quorum check itself).
+    from core.swarm import (analyst_votes, persona_votes, debate_vote,
+                            gatekeeper_vote, consensus)
+    votes = (analyst_votes(reports, ticker) + persona_votes(com, ticker)
+             + [debate_vote(debate, ticker),
+                gatekeeper_vote(risk, ticker, out["veto_reasons"])])
+    # Replace votes of abstained analysts so failure is auditable.
+    abstained = {a["agent"] for a in abstentions}
+    votes = [v for v in votes
+             if not (v["pod"] == "analyst" and v["agent"] in abstained)]
+    votes += abstentions
+    swarm = consensus(votes, veto_reasons=out["veto_reasons"])
+    if out["action"] == "BUY" and not swarm["quorum_met"]:
+        failed = [k for k, ok in swarm["quorum"].items() if not ok]
+        out["action"] = "HOLD"
+        out["veto_reasons"] = out["veto_reasons"] + \
+            ["swarm_quorum_failed:" + ",".join(failed)]
+    out["swarm"] = swarm
     if capital:
         pm = portfolio_decision(out, capital, held or [],
                                 sector=fund.get("sector"))

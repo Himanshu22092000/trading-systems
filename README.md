@@ -17,6 +17,7 @@ python3 -m venv .venv && .venv/bin/pip install pandas numpy yfinance
 .venv/bin/python run.py paper IN      # paper book + shadow-veto audit
 .venv/bin/python run.py calendar US   # trading-day / holiday check
 .venv/bin/python run.py quote RELIANCE.NS NVDA   # near-real-time quote + age
+.venv/bin/python run.py swarm IN      # agent-swarm consensus + dissent (read-only)
 .venv/bin/python run.py dashboard     # http://127.0.0.1:8501 (local only)
 for t in tests/test_*.py; do .venv/bin/python $t; done
 ```
@@ -35,6 +36,13 @@ idempotency keys + shadow book for vetoed signals.
 Confidence = 0.35F + 0.30T + 0.20N + 0.15S, divergence penalty,
 debate ±10, −10/stale feed, **capped at 85**. Massive buying alone
 never qualifies: the fundamentals gate is absolute.
+
+**Agent swarm** (`core/swarm.py`, `docs/SWARM.md`): sector pods fan
+the shortlist out in parallel; per name, analyst + persona pods and
+the bull/bear pair emit structured votes; consensus requires analyst
+quorum + persona quorum + debate not bear + veto clear, with a
+dissent/dispersion penalty. Swarm can only downgrade BUY→HOLD.
+Deterministic regardless of completion order; failed agents abstain.
 
 ## Layout
 - `agents/` — analysts, debate, trader, risk team, PM, pipeline

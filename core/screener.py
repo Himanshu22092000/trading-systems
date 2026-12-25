@@ -67,20 +67,38 @@ def scan(universe: list, market: str, shortlist_n: int = SHORTLIST_N,
         from core.live import live_quotes
         quotes = live_quotes(shortlist, workers=workers)
 
-    results = []
+    # Swarm fan-out: shortlist grouped into sector pods, each name's
+    # full agent swarm runs in parallel (bounded). Results are slotted
+    # by input order — completion order never affects output. A failed
+    # name becomes an error row, never a crashed scan.
+    from core.swarm import swarm_map
     for tk in shortlist:
         fund = funds.get(tk)
         if isinstance(fund, Exception) or fund is None:
             fund = {}
+            funds[tk] = fund
         factor_table[tk].update(fundamental_factors(fund))
-        try:
-            r = analyse(tk, market, df=stage1[tk]["df"], fund=fund,
-                        quote=quotes.get(tk), market_open=market_open)
-            r["pre_score"] = stage1[tk]["pre_score"]
-            r["stage"] = "shortlist"
+    sector_pods = {}
+    for tk in shortlist:
+        sector_pods.setdefault(funds[tk].get("sector") or "unknown",
+                               []).append(tk)
+
+    def _run_one(tk):
+        r = analyse(tk, market, df=stage1[tk]["df"], fund=funds[tk],
+                    quote=quotes.get(tk), market_open=market_open,
+                    parallel_pods=False)
+        r["pre_score"] = stage1[tk]["pre_score"]
+        r["stage"] = "shortlist"
+        r["sector_pod"] = funds[tk].get("sector") or "unknown"
+        return r
+
+    results = []
+    for tk, r in zip(shortlist, swarm_map(shortlist, _run_one,
+                                          workers=workers, timeout=120)):
+        if isinstance(r, Exception):
+            errors.append({"ticker": tk, "error": str(r)[:120]})
+        else:
             results.append(r)
-        except Exception as e:
-            errors.append({"ticker": tk, "error": str(e)[:120]})
 
     if len(factor_table) >= 3:
         ranks = composite_rank(factor_table)
@@ -103,6 +121,7 @@ def scan(universe: list, market: str, shortlist_n: int = SHORTLIST_N,
             "universe": len(universe), "fetched": len(stage1),
             "errors": len(errors), "eligible": len(ranked),
             "shortlist": len(shortlist), "market_open": market_open,
+            "sector_pods": len(sector_pods),
             "fetch_secs": round(t_fetch, 1),
             "stage2_secs": round(time.time() - t1, 1),
             "total_secs": round(time.time() - t0, 1),

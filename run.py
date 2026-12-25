@@ -11,6 +11,9 @@ Subcommands:
                           --full = 500, slow, survivorship-biased)
     python run.py paper IN|US      paper portfolio + shadow-veto report
     python run.py quote TICKER...  near-real-time quote + timestamp + age
+    python run.py swarm IN|US [--core] [--top N]
+                         agent-swarm consensus + dissent for top names
+                         (read-only: records nothing)
     python run.py odds TICKER      Monte Carlo target/stop odds for a plan
                          [--entry X --stop Y --target Z] (default: scan plan)
     python run.py calendar IN|US
@@ -58,12 +61,18 @@ def cmd_scan(market, full=True, as_json=False, record_signals=True, top=40):
                              default=str))
             shown += 1
         elif shown < top or r["action"] == "BUY":
+            sw = r.get("swarm") or {}
+            dissent = ",".join(d["agent"].split(" (")[0]
+                                for d in sw.get("dissent", []))
             print(f"{r['ticker']:14} {r['action']:4} entry {r['entry']} "
                   f"[{r.get('price_label', 'daily close')}] "
                   f"target {r['target']} stop {r['stop_loss']} "
                   f"conf {r['confidence']}/100 RR {r['risk_reward']} "
                   f"rank {r.get('composite_rank','-')} "
-                  f"{','.join(r.get('setups') or [])} "
+                  f"swarm {sw.get('agreement','-')} "
+                  f"cons{sw.get('consensus_confidence','-')} "
+                  + (f"dissent:{dissent} " if dissent else "")
+                  + f"{','.join(r.get('setups') or [])} "
                   f"{' '.join(r['veto_reasons'])}")
             shown += 1
     buys = sum(1 for r in results if r.get("action") == "BUY")
@@ -137,6 +146,34 @@ def cmd_paper(market):
     print("shadow veto audit:",
           json.dumps(portfolio.shadow_report(market, prices), indent=1))
 
+def cmd_swarm(market, full=True, top=20):
+    """Agent-swarm consensus table. Read-only: no paper fills recorded."""
+    from core.screener import scan
+    stats = {}
+    results = scan(_universe(market, full), market, stats=stats)
+    rows = [r for r in results if r.get("stage") == "shortlist"]
+    print(f"{market} swarm: universe {stats['universe']} | shortlist "
+          f"{stats['shortlist']} in {stats.get('sector_pods','-')} sector "
+          f"pods | {stats['total_secs']}s | market "
+          f"{'open' if stats['market_open'] else 'closed'}")
+    print(f"{'ticker':14} {'act':4} {'conf':>4} {'cons':>4} "
+          f"{'votes':9} {'quorum':22} dissent")
+    for r in rows[:top]:
+        sw = r.get("swarm") or {}
+        quorum = ",".join(k for k, ok in (sw.get("quorum") or {}).items()
+                          if not ok) or "all met"
+        dissent = "; ".join(f"{d['agent'].split(' (')[0]}:{d['action']}"
+                             for d in sw.get("dissent", [])) or "-"
+        print(f"{r['ticker']:14} {r['action']:4} {r['confidence']:>4} "
+              f"{sw.get('consensus_confidence','-'):>4} "
+              f"{sw.get('agreement','-'):9} {quorum:22} {dissent}")
+    buys = [r for r in rows if r["action"] == "BUY"]
+    blocked = [r for r in rows if any("swarm_quorum" in v
+                                      for v in r["veto_reasons"])]
+    print(f"BUY {len(buys)} of {len(rows)} shortlisted | "
+          f"swarm-quorum blocked {len(blocked)}"
+          + (": " + ",".join(r["ticker"] for r in blocked[:8]) if blocked else ""))
+
 def cmd_quote(tickers):
     from core.live import live_quotes, format_age
     from core.calendar import is_market_open
@@ -190,6 +227,9 @@ def main(argv):
                      walk="--walk-forward" in rest,
                      years=_opt("--years", 2, int),
                      cost_mult=_opt("--cost-mult", 1.0, float))
+    elif cmd == "swarm":
+        cmd_swarm(market, full="--core" not in rest,
+                  top=int(rest[rest.index("--top") + 1]) if "--top" in rest else 20)
     elif cmd == "paper":
         cmd_paper(market)
     elif cmd == "calendar":
