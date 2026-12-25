@@ -74,12 +74,20 @@ full-universe backtest returns are flattered and not comparable.
 Full matrix + v2 diagnosis in `docs/BACKTEST.md`. v1 backtest was
 broken as a test (confidence bar required technical score exactly
 100; all trades conf 72). v2: live-parity scoring, EDGAR PIT
-fundamentals (US), India F proxy, anti-extension veto, 3ATR trail,
-concurrent-position equity. 5y core-20: IN PF 1.24, equity +13.5%,
-DD 22%, exposure 55% vs Nifty +48.7%; US PF 1.18, equity +21.0%,
-DD 9%, Sharpe 0.49 vs S&P +55.1%. Recent 2y: IN PF 0.65 (poor),
-US PF 1.02. Split-half PF <1 in last 2.5y both markets — edge
-decayed. **Paper only until forward results prove edge.**
+fundamentals (US), anti-extension veto, concurrent-position equity.
+v3 fix round (same day, ~35 one-variable hypotheses logged):
+dividend-adjusted bars, India lagged-annual PIT fundamentals, daily
+scan + live-support stop parity, distance-52w factor term dropped
+(negative RankIC), swarm wired into backtest (optional), merged with
+PR#1 audit fixes + uncapped trailing exit (4ATR trail chosen over
+3.5ATR on merged 5y backtest, 120d hold; docs/BACKTEST.md).
+5y core-20: IN PF 1.33, equity +28.9%, DD 20.6% vs Nifty +48.7%;
+US PF 1.53, equity +51.7%, Sharpe 0.82 vs S&P +55.1%. 10y PF
+IN 1.61 / US 1.71, walk-forward PF 1.52/1.51. US profitable every
+window at 1x and 2x costs; India recent 2y still losing (PF 0.77,
+losses halved). Still trails buy-hold everywhere (beats
+exposure-matched index except IN 1-3y); split-half PF still decays.
+**Paper only until forward results prove edge.**
 
 ## Data (free)
 Yahoo chart API + yfinance fundamentals (live only, never backtest),

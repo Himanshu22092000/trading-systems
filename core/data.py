@@ -11,11 +11,30 @@ def _get(url):
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.load(r)
 
+def _adjust_ohlc(df: pd.DataFrame, adjclose) -> pd.DataFrame:
+    """Dividend/split-adjust OHLC by adjclose/close (Yahoo adjclose).
+    Latest bar ratio is 1.0, so live prices are unchanged; historical
+    returns then include dividends instead of silently dropping them
+    (fix 25 Dec 2026: unadjusted closes understated total return,
+    esp. high-yield IN/US names). Pure function, unit-tested."""
+    if adjclose is None or len(adjclose) != len(df):
+        return df
+    adj = pd.Series(adjclose, index=df.index, dtype=float)
+    ratio = (adj / df.Close).where(df.Close > 0)
+    if ratio.isna().all():
+        return df
+    out = df.copy()
+    for col in ("Open", "High", "Low", "Close"):
+        out[col] = out[col] * ratio
+    out["AdjClose"] = adj
+    return out.dropna(subset=["Open", "High", "Low", "Close"])
+
 def ohlcv(ticker: str, range_="1y", max_age_h=12, pace=True) -> pd.DataFrame:
     # Cache is range-aware: a cached 1y file must never silently serve a
-    # 5y backtest request (bug found 25 Dec 2026). Default 1y keeps the
-    # original filename so digest scans reuse their cache.
-    suffix = "" if range_ == "1y" else f"_{range_}"
+    # 5y backtest request (bug found 25 Dec 2026). "_adj" suffix versions
+    # the cache for dividend-adjusted OHLC; pre-fix unadjusted files are
+    # orphaned, never silently reused.
+    suffix = "_adj" if range_ == "1y" else f"_{range_}_adj"
     path = os.path.join(CACHE, f"{ticker.replace('.','_')}{suffix}.csv")
     if os.path.exists(path) and time.time() - os.path.getmtime(path) < max_age_h*3600:
         return pd.read_csv(path, index_col=0, parse_dates=True)
@@ -37,7 +56,9 @@ def ohlcv(ticker: str, range_="1y", max_age_h=12, pace=True) -> pd.DataFrame:
     q = res["indicators"]["quote"][0]
     df = pd.DataFrame({"Open": q["open"], "High": q["high"], "Low": q["low"],
                        "Close": q["close"], "Volume": q["volume"]},
-                      index=pd.to_datetime(res["timestamp"], unit="s")).dropna()
+                      index=pd.to_datetime(res["timestamp"], unit="s"))
+    adj = (res["indicators"].get("adjclose") or [{}])[0].get("adjclose")
+    df = _adjust_ohlc(df, adj).dropna(subset=["Open", "High", "Low", "Close"])
     if df.empty: raise ValueError(f"no data for {ticker}")
     df.to_csv(path)
     if pace:
@@ -284,6 +305,68 @@ def fundamentals_as_of(ticker: str, market: str, as_of: str, facts=None) -> dict
         "shortName": facts.get("entityName"),
     }
 
+
+# ---- India lagged-annual fundamentals (approx PIT, 25 Dec 2026) ---------
+# No free Indian filing-date API exists. Yahoo annual statements give
+# ~5 fiscal years; using a statement only 60 days after period-end
+# (SEBI annual results deadline ~60d) approximates point-in-time and is
+# strictly better than today's .info in history or a neutral proxy —
+# but values may be restated and coverage is only ~5y, so it stays
+# labelled pit="lagged_annual_approx", never claimed as true PIT.
+def india_statements(ticker: str, max_age_h=24*7) -> dict:
+    """{concept: {period_end_iso: value}} from Yahoo annual statements,
+    disk-cached a week."""
+    path = os.path.join(CACHE, f"in_stmt_{ticker.replace('.','_')}.json")
+    if os.path.exists(path) and time.time()-os.path.getmtime(path) < max_age_h*3600:
+        return json.load(open(path))
+    import yfinance as yf
+    t = yf.Ticker(ticker)
+    wanted = {"Total Revenue": "revenue", "Net Income": "net_income",
+              "Stockholders Equity": "equity", "Total Debt": "total_debt",
+              "Free Cash Flow": "free_cashflow",
+              "Operating Cash Flow": "operating_cashflow"}
+    out = {}
+    for attr in ("income_stmt", "balance_sheet", "cashflow"):
+        try:
+            df = getattr(t, attr)
+        except Exception:
+            continue
+        for row, key in wanted.items():
+            if row in df.index and key not in out:
+                out[key] = {str(c.date()): (None if v != v else float(v))
+                            for c, v in df.loc[row].items()}
+    json.dump(out, open(path, "w"))
+    return out
+
+def india_fundamentals_as_of(ticker: str, as_of: str, lag_days=60,
+                             statements=None) -> dict:
+    """Latest annual statement with period_end + lag_days <= as_of.
+    Returns {}-valued dict (score will be neutral-ish) if none yet."""
+    import datetime as _dt
+    if statements is None:
+        statements = india_statements(ticker)
+    cutoff = _dt.date.fromisoformat(as_of) - _dt.timedelta(days=lag_days)
+    def latest(key):
+        rows = [(d, v) for d, v in (statements.get(key) or {}).items()
+                if v is not None and _dt.date.fromisoformat(d) <= cutoff]
+        return max(rows)[1] if rows else None
+    def series(key):
+        return sorted((d, v) for d, v in (statements.get(key) or {}).items()
+                      if v is not None
+                      and _dt.date.fromisoformat(d) <= cutoff)
+    rev, net = latest("revenue"), latest("net_income")
+    eq, debt = latest("equity"), latest("total_debt")
+    revs = series("revenue")
+    growth = (revs[-1][1]/revs[-2][1]-1
+              if len(revs) >= 2 and revs[-2][1] else None)
+    return {"pit": "lagged_annual_approx", "as_of": as_of,
+            "returnOnEquity": (net/eq) if net is not None and eq else None,
+            "debtToEquity": (debt/eq*100) if debt is not None and eq else None,
+            "profitMargins": (net/rev) if net is not None and rev else None,
+            "revenueGrowth": growth, "trailingPE": None,
+            "operatingCashflow": latest("operating_cashflow"),
+            "freeCashflow": latest("free_cashflow"),
+            "sector": None, "shortName": ticker}
 
 # ---- freshness guards + validator (AI-Trader / Freqtrade warmup lessons) ---
 def validate_ohlcv(df, min_bars=200):

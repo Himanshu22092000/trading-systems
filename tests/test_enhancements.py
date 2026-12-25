@@ -188,7 +188,7 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         portfolio.DATA = orig_data
 
-# 11b. v3 trail_only: skips fixed target (120), trails stop with 3.5*atr
+# 11b. v3 trail_only: skips fixed target (120), trails stop with TRAIL_ATR*atr
 with tempfile.TemporaryDirectory() as tmp:
     portfolio.DATA = tmp
     try:
@@ -199,7 +199,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert res_tr["opened"], res_tr
         assert portfolio.check_exits("IN", {"TRL.NS": 130.0}) == []  # target skipped
         trl_pos = [p for p in portfolio.open_positions("IN") if p["ticker"] == "TRL.NS"][0]
-        assert abs(trl_pos["stop_loss"] - (130.0 - 3.5 * 4.0)) < 1e-9, trl_pos
+        from core.portfolio import TRAIL_ATR  # merged v3 width
+        assert abs(trl_pos["stop_loss"] - (130.0 - TRAIL_ATR * 4.0)) < 1e-9, trl_pos
     finally:
         portfolio.DATA = orig_data
 

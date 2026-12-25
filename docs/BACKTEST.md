@@ -222,6 +222,126 @@ swarm quorum untested historically. Paper only.
 
 ---
 
+# Fix round — 25 Dec 2026 (v3 defaults)
+
+User: "can you fix if something can be fix". Method: diagnose first,
+then one-variable hypotheses (1/2/5/10y both markets, 1x; candidates
+also 3/7y, 2x costs, split-half, walk-forward). Accept only if recent
+windows improve without destroying long windows and 2x survival
+improves. Every hypothesis logged in `state/hypotheses.jsonl`.
+
+## Diagnosis (adjusted-close baseline, 10y, core 20)
+
+- Exits: stop 63-64%, target 34-35%, time 1-3%. Hold mean ~16-17 bars,
+  median 13. Avg win IN +8.1% / US +7.4%, avg loss -4.1% / -3.6%,
+  win ~40%. Cost drag ~0.42%/trade IN, ~0.35% US (gross avg +1.24% /
+  +1.09% vs net +0.82% / +0.74%) — costs eat ~1/3 of gross edge.
+- Per-year PF: IN 2025 0.65, 2026 0.67 (2023 2.10, 2024 1.44);
+  US 2025 1.13, 2026 0.98 (2022 0.59). Decay is recent-regime, not
+  uniform.
+- RankIC (20d fwd): technical/factor pillars negative in EVERY period
+  both markets (t_score IN -0.043/-0.011/-0.023, US -0.025/-0.020/
+  -0.053 for 2016-21/2022-26/last2y). distance-52w-high worst
+  (US -0.048/-0.052/-0.059). US fundamental pillar the only positive
+  one (+0.059/+0.031/+0.041); India lagged-annual F negative
+  (-0.018/-0.037) where measurable. Confidence buckets confirm:
+  IN conf 65-70 PF 1.39 > 70-75 PF 1.28.
+- Sectors: Healthcare negative both markets (IN PF 0.86, US 0.75 —
+  CIPLA/LUPIN/MRK); IN Communication/Energy strongest, US
+  Consumer Defensive/Communication strongest. Not acted on (sector
+  exclusion on the same sample = curve-fit).
+- Parity gaps found (backtest was NOT testing the live system):
+  live stop = wider of swing support/2ATR (backtest used flat 2ATR);
+  live scans daily (backtest scanned every 5th bar, arbitrary phase);
+  swarm quorum live-only; India F fixed proxy 60; prices unadjusted
+  for dividends (total return understated, high-yield names worst).
+
+## Non-parameter fixes (adopted)
+
+1. Dividend-adjusted OHLC everywhere (Yahoo adjclose ratio; latest
+   bar ratio 1.0 so live prices unchanged). Baseline PF barely moved
+   (IN 5y 1.24) but equity/DD became honest (IN 5y +21.5% vs +13.5%).
+2. India lagged-annual fundamentals: Yahoo annual statements, usable
+   only 60d after period-end, labelled `lagged_annual_approx` (values
+   may be restated; ~5y coverage, proxy fallback before). Alone:
+   IN PF 1y 0.70->0.87, 2y 0.65->0.75, 5y 1.24->1.27, DD 24.4->17.5.
+3. Swarm wired into backtest (`swarm=True`): analyst/persona/debate
+   votes on PIT data, news/sentiment abstain (no archive). US: PF up
+   long windows (10y 1.34->1.38 alone; 1.71->1.70 on v3) but 1y down.
+   IN: persona quorum impossible before ~2021 (no fund data), so 7/10y
+   exposure collapses — data artifact, not a swarm verdict. Kept
+   optional, NOT default; live swarm stays downgrade-only.
+4. Empty-trade metrics bug fixed (swarm IN = 0 trades crashed).
+
+## Hypotheses: accepted
+
+- trail 3->4ATR: PF/equity/DD improve most windows both markets
+  (US 5y PF 1.22->1.35, IN 10y equity +89->+134); 2ATR worse, 5ATR
+  mixed = plateau, not a spike. Paper trail updated to match.
+- Live-support stop as backtest default (parity): PF 10y IN
+  1.34->1.54, US 1.34->1.59 alone; fewer, larger trades.
+- Daily scan (scan_step 5->1, parity): on v3 stack IN 2y PF
+  0.70->0.76, US 1y 1.11->1.26, equity up both, DD up US long.
+- Drop distance-52w-high factor term (negative RankIC everywhere):
+  small consistent PF/equity gain both markets on v3 stack.
+
+## Hypotheses: rejected (evidence in hypotheses.jsonl)
+
+conf70 (IN worse), conf60 (recent IN worse, more cost drag), trail2,
+trail5, trail-activate-1R, hold30/90, target cap 2/4 (neutral),
+ext5/ext12/no-extension (market conflict), no-regime (DD 27%),
+regime200, no-EMA50-requirement (US up / IN down), factor
+no-momentum / indicator-only / factor-only (no consistent gain),
+position 15%/7.5%, risk sizing + live clamps as backtest default
+(equity down both — live PM sizing is more conservative than the
+backtest's fixed 10%, noted not hidden), sector cap 25% / max-new-3
+(neutral alone), drawdown halt 15% (permanent halt destroys long
+windows; live halt needs a reset rule — flagged, not changed here),
+swarm as default (above).
+
+## Before / after (core 20, windows ending 24 Dec 2026)
+
+Before = timeframe matrix above (unadjusted, v2). After = v3 defaults
+re-run through the same harness (reproduces candidate L exactly).
+
+| Mkt | Win | PF before->after | Equity before->after | Sharpe after | MaxDD after | Exposure after | Index B&H | Exp-adj index* | 2x PF/Equity after |
+|---|---|---|---|---|---|---|---|---|---|
+| IN | 1y | 0.63->0.66 | -7.1%->-4.4% | -0.46 | 10.7% | 59% | -3.3% | -1.9% | 0.56 / -7.5% |
+| IN | 2y | 0.65->0.77 | -11.9%->-4.6% | -0.23 | 10.1% | 62% | +6.5% | +4.0% | 0.65 / -9.9% |
+| IN | 3y | 1.01->1.07 | +1.0%->-1.4% | -0.00 | 20.6% | 65% | +17.9% | +11.2% | 0.89 / -10.8% |
+| IN | 5y | 1.24->1.33 | +13.5%->+28.9% | 0.57 | 20.6% | 65% | +48.7% | +29.5% | 1.15 / +14.1% |
+| IN | 7y | 1.40->1.64 | +69.5%->+96.4% | 0.95 | 20.6% | 67% | +107.0% | +62.6% | 1.43 / +73.3% |
+| IN | 10y | 1.31->1.61 | +87.0%->+164.5% | 0.97 | 20.6% | 68% | +219.7% | +119.6% | 1.41 / +114.4% |
+| US | 1y | 1.09->1.26 | +2.0%->+6.6% | 0.77 | 5.7% | 62% | +7.2% | +4.4% | 1.13 / +1.5% |
+| US | 2y | 1.02->1.37 | -0.8%->+17.2% | 0.94 | 6.4% | 63% | +23.0% | +13.9% | 1.23 / +8.9% |
+| US | 3y | 1.19->1.77 | +11.9%->+52.9% | 1.46 | 9.1% | 68% | +55.6% | +34.8% | 1.63 / +35.5% |
+| US | 5y | 1.18->1.53 | +21.0%->+51.7% | 0.82 | 19.1% | 63% | +55.1% | +32.0% | 1.38 / +38.9% |
+| US | 7y | 1.27->1.63 | +42.4%->+104.4% | 0.91 | 25.0% | 66% | +130.5% | +73.4% | 1.48 / +81.1% |
+| US | 10y | 1.31->1.71 | +71.8%->+180.5% | 0.99 | 25.0% | 66% | +227.5% | +119.3% | 1.54 / +133.1% |
+
+*Exposure-adjusted index = (1+index return)^exposure - 1: what a
+passive book at the same average exposure would have made. v3 beats
+it in every window except IN 1-3y; it still trails full buy-hold
+everywhere (68%/66% exposure in bull markets is mechanical).
+
+Walk-forward 10y PF: IN 1.21->1.52, US 1.33->1.51 (adjusted-close
+baseline -> v3). Split-half PF still decays: IN 1.82->1.34,
+US 1.85->1.59 — better level, same decay shape.
+
+## Honest verdict after fixes
+
+Materially better, still not proven. US now profitable in every
+window at 1x and 2x costs; India recent 1-2y still losing (PF
+0.66/0.77) though losses halved, and IN 3y equity slightly negative.
+MaxDD IN 20.6% (was 22%), US long-window DD rose to 25% (wider
+stops/trail + daily scan = more exposure). Still trails buy-hold in
+every window; beats exposure-matched index except IN 1-3y.
+Multiple-testing warning: ~35 variants were tried on the same sample;
+accepted changes are parity fixes or plateau/consistent effects, but
+some of the improvement is surely sample luck. Survivorship bias,
+India fundamentals approximation, no historical news/sentiment, and
+negative technical RankIC remain. Paper only; the 28 Dec-8 Jan paper
+test + Saturday reflection decide. No live orders.
 # v3 upgrade — 25 Dec 2026 (audit fixes + uncapped trailing exit)
 
 ## Code & data-integrity fixes (before strategy change)
@@ -288,3 +408,26 @@ stock EMA200, mom120>0, dip RSI<=50, RSI<=65 cap, trail_activate_r=1.0,
 breakeven@1.5R, live ATR trail, 2.5ATR stop, breadth 50%/60%, turbulence
 backtest gate, index EMA50 slope, inverse-vol sizing, slot sort by conf,
 6×15% concentration. Paper-only until live forward results confirm edge.
+
+---
+
+# Merge reconciliation — 25 Dec 2026 late night (PR#1 + local v3)
+
+User merged PR#1 (arjit-helloprint/v3-audit-fixes, 47edda8) on GitHub
+while local commit 0fcef84 (dividend-adjusted bars, India lagged-annual
+PIT, 4ATR trail, daily scan + live-support stop parity, dist52 drop,
+swarm-in-backtest) was unpushed. Both branched from the timeframe
+backtest. Merged preserving both: PR audit fixes (EDGAR cross-tag PIT,
+bank exemption/negative-equity, personas, gap-down fills, DSR fix,
+wired circuit/earnings/turbulence/correlation/cooldown/stoploss-guard/
+news-classifier gates, provenance, exits-before-entries, evaluate CLI)
++ uncapped trailing exit, AND local data/parity fixes above.
+
+Trail-width conflict resolved by merged-system 5y core-20 backtest
+(uncapped, 120d, daily scan, live-support stop):
+IN trail3.5 PF 1.44 eq +22.6% vs trail4.0 PF 1.51 eq +28.7%
+(2x costs PF 1.26 vs 1.33); US 3.5 PF 1.56 eq +24.0% vs 4.0 PF 1.60
+eq +41.8% (2x PF 1.43 vs 1.48). Capped-3R/60d trail4 was worse both
+markets (PF 1.29/1.30), confirming PR uncapped exit. Adopted:
+uncapped + 4.0ATR trail + 120d hold everywhere (backtest default,
+paper TRAIL_ATR, strategy_config v3). Still trails buy-hold; paper only.

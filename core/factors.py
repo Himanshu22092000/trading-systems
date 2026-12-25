@@ -35,12 +35,19 @@ def factors(df: pd.DataFrame) -> dict:
         "range_pct_20d": float(((df.High-df.Low)/df.Close).tail(20).mean()),
     }
 
-def factor_score(f: dict) -> float:
+def factor_score(f: dict, variant: str = "live") -> float:
+    """Production ('live') excludes the distance-from-52w-high term:
+    its RankIC was -0.048..-0.059 US / -0.010..-0.026 IN in every
+    period tested and dropping it improved PF/equity in both markets
+    (25 Dec 2026 fix round, docs/BACKTEST.md). 'with_dist52' keeps the
+    old term for variant evidence."""
     s = 50
-    s += max(-15, min(15, f["momentum_60d"]*60))
-    s += max(-10, min(10, f["momentum_20d"]*80))
-    if f["distance_52w_high"] > -0.05: s += 8
-    if f["distance_52w_high"] < -0.30: s -= 10
+    if variant != "no_momentum":
+        s += max(-15, min(15, f["momentum_60d"]*60))
+        s += max(-10, min(10, f["momentum_20d"]*80))
+    if variant == "with_dist52":
+        if f["distance_52w_high"] > -0.05: s += 8
+        if f["distance_52w_high"] < -0.30: s -= 10
     if f["volatility_20d"] > 0.45: s -= 8
     if f["volume_trend"] > 1.3: s += 5
     return max(0, min(100, s))

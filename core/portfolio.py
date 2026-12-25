@@ -12,6 +12,7 @@ from .risk import (position_size, exposure_check, drawdown_state,
 
 DATA = os.path.join(os.path.dirname(__file__), "..", "data")
 CAPITAL = {"IN": 1_000_000.0, "US": 10_000.0}
+TRAIL_ATR = 4.0  # merged v3; keep in sync with backtest default
 
 def _db(market):
     os.makedirs(DATA, exist_ok=True)
@@ -149,9 +150,10 @@ def check_exits(market, prices):
                 close_position(market, p["id"], p["target"], "target")
                 closed.append((p["ticker"], "target", shadow))
             elif p.get("atr"):
-                # 3.5ATR trailing stop (v3 evidence: uncapped trailing exit
-                # improved PF, H1/H2, 2x costs, WF, and calibration in IN & US)
-                new_stop = max(p["stop_loss"], price - 3.5 * p["atr"])
+                # Trailing stop width = merged v3 (PR#1 3.5ATR uncapped
+                # vs local 4ATR; width chosen by merged 5y backtest,
+                # docs/BACKTEST.md). Paper must match backtest default.
+                new_stop = max(p["stop_loss"], price - TRAIL_ATR * p["atr"])
                 if new_stop > p["stop_loss"]:
                     c = _db(market)
                     c.execute("UPDATE positions SET stop_loss=? WHERE id=?",

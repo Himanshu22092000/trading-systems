@@ -30,11 +30,35 @@ INDIA_F_PROXY = 60.0  # neutral, labelled: no free PIT fundamentals for IN
 
 # ---- point-in-time fundamental score provider ---------------------------
 _f_cache = {}
-def pit_fundamental_score(ticker: str, market: str, as_of: str):
-    """(score, red_flags). US: EDGAR facts filed <= as_of only.
-    India: neutral proxy (never today's fundamentals in history)."""
+def pit_fundamentals(ticker: str, market: str, as_of: str,
+                     india_f_mode: str = "proxy"):
+    """(score, red_flags, fund_dict). US: EDGAR facts filed <= as_of.
+    India: 'proxy' = neutral 60 (default); 'pit_lagged' = Yahoo annual
+    statements usable 60d after period-end (approx PIT, ~5y coverage,
+    restatement risk — see core.data.india_fundamentals_as_of)."""
     if market != "US":
-        return INDIA_F_PROXY, []
+        if india_f_mode != "pit_lagged":
+            return INDIA_F_PROXY, [], {}
+        key = (ticker, as_of[:7], "in")
+        if key in _f_cache:
+            return _f_cache[key]
+        try:
+            from .data import india_fundamentals_as_of, india_statements
+            skey = ("in_stmt", ticker)
+            if skey not in _f_cache:
+                _f_cache[skey] = india_statements(ticker)
+            fund = india_fundamentals_as_of(ticker, as_of,
+                                            statements=_f_cache[skey])
+            if all(fund.get(k) is None for k in
+                   ("returnOnEquity", "profitMargins", "revenueGrowth")):
+                out = (INDIA_F_PROXY, [], {})  # no statement yet: proxy
+            else:
+                score, flags = fundamental_score(fund)
+                out = (score, flags, fund)
+        except Exception:
+            out = (INDIA_F_PROXY, [], {})
+        _f_cache[key] = out
+        return out
     key = (ticker, as_of[:7])  # monthly granularity: filings are quarterly
     if key in _f_cache:
         return _f_cache[key]
@@ -44,11 +68,16 @@ def pit_fundamental_score(ticker: str, market: str, as_of: str):
             _f_cache[ticker] = edgar_facts(ticker)  # parse once, reuse
         fund = fundamentals_as_of(ticker, market, as_of,
                                   facts=_f_cache[ticker])
-        out = fundamental_score(fund)
+        score, flags = fundamental_score(fund)
+        out = (score, flags, fund)
     except Exception:
-        out = (50.0, [])  # unknown fundamentals: neutral, gate will block <55? no: 50<55 blocks. deliberate
+        out = (50.0, [], {})  # unknown: 50 < 55 gate blocks. deliberate
     _f_cache[key] = out
     return out
+
+def pit_fundamental_score(ticker: str, market: str, as_of: str):
+    score, flags, _ = pit_fundamentals(ticker, market, as_of)
+    return score, flags
 
 def _precompute(df: pd.DataFrame) -> dict:
     """Vectorised indicator/factor series (point-in-time by construction:
@@ -77,41 +106,93 @@ def _tech_at(p: dict, i: int) -> dict:
             ("price", "ema20", "ema50", "ema200", "rsi", "macd_hist",
              "atr", "volume_z", "support", "resistance", "adtv")}
 
-def _t_score(p: dict, i: int, t: dict) -> float:
-    """Live technical analyst blend: 0.6 indicator + 0.4 factor."""
-    fac = {"momentum_60d": float(p["mom60"].iloc[i] or 0),
-           "momentum_20d": float(p["mom20"].iloc[i] or 0),
-           "distance_52w_high": float(p["dist52"].iloc[i] or 0),
-           "volatility_20d": float(p["vol20"].iloc[i] or 0),
-           "volume_trend": float(p["vol_trend"].iloc[i] or 1)}
-    return 0.6 * technical_score(t) + 0.4 * factor_score(fac)
+def _factors_at(p: dict, i: int) -> dict:
+    return {"momentum_60d": float(p["mom60"].iloc[i] or 0),
+            "momentum_20d": float(p["mom20"].iloc[i] or 0),
+            "distance_52w_high": float(p["dist52"].iloc[i] or 0),
+            "volatility_20d": float(p["vol20"].iloc[i] or 0),
+            "volume_trend": float(p["vol_trend"].iloc[i] or 1)}
 
-def hist_confidence(f_score: float, t_score: float) -> int:
+def _t_score(p: dict, i: int, t: dict, factor_mode: str = "live") -> float:
+    """Live technical analyst blend: 0.6 indicator + 0.4 factor.
+    factor_mode variants exist for negative-IC evidence tests."""
+    if factor_mode == "indicator_only":
+        return technical_score(t)
+    fac = _factors_at(p, i)
+    if factor_mode == "factor_only":
+        return factor_score(fac)
+    return 0.6 * technical_score(t) + 0.4 * factor_score(fac, factor_mode)
+
+def hist_confidence(f_score: float, t_score: float,
+                    debate_modifier: float = 0.0) -> int:
     """N/S unavailable in history: renormalise 35F/30T -> 54/46,
-    same divergence penalty and 85 cap as live."""
+    same divergence penalty and 85 cap as live. debate_modifier is
+    the live bull/bear tilt (committee-anchored); 0 = pre-swarm v2."""
     raw = 0.54 * f_score + 0.46 * t_score
     div = abs(t_score - f_score)
     if div > 35:
         raw -= 0.30 * (div - 35)
+    raw += max(-10.0, min(10.0, debate_modifier))
     return max(0, min(85, round(raw)))
+
+def _swarm_check(ticker, f_score, t_score, flags, fund, fac):
+    """Historical swarm quorum (live parity): analyst votes F/T only
+    (news/sentiment ABSTAIN — no archive), persona committee on PIT
+    fund dict, debate vote from committee-anchored modifier exactly as
+    agents.debate computes it from F/T. Returns (quorum_met, modifier,
+    consensus). Note IN proxy fund={} can never pass persona quorum
+    (no persona can vote BUY) — that is a data limit, not a rule bug."""
+    from .personas import committee
+    from .swarm import analyst_votes, persona_votes, consensus, abstain
+    reports = {
+        "fundamentals": {"agent": "fundamentals", "score": f_score,
+                         "evidence": [], "red_flags": flags},
+        "technical": {"agent": "technical", "score": t_score,
+                      "evidence": [], "red_flags": []},
+    }
+    com = committee(fund or {}, f_score, fac)
+    bull = max(0.0, (f_score + t_score) / 2 - 50)
+    bear = max(0.0, 50 - (f_score + t_score) / 2) + 8 * len(flags)
+    modifier = round(max(-10.0, min(10.0,
+                       com["debate_modifier"] + (bull - bear) / 12.0)), 1)
+    verdict = "bull" if modifier > 2 else "bear" if modifier < -2 else "split"
+    from .swarm import debate_vote
+    votes = (analyst_votes(reports, ticker)
+             + [abstain("news", "analyst", ticker, "no historical archive"),
+                abstain("sentiment", "analyst", ticker, "no historical archive")]
+             + persona_votes(com, ticker)
+             + [debate_vote({"verdict": verdict,
+                             "debate_modifier": modifier}, ticker)])
+    cons = consensus(votes, veto_reasons=[])
+    return cons["quorum_met"], modifier, cons
 
 def backtest(df: pd.DataFrame, ticker: str, market: str,
              fundamental_score: float = None, hold_days: int = 120,
              index_df: pd.DataFrame = None, signal_start=None,
              cost_mult: float = 1.0, legacy: bool = False,
              entry_conf: int = 65, breakout_zone: bool = False,
-             max_extension: float = 0.08, trail_atr: float = 3.5,
+             max_extension: float = 0.08, trail_atr: float = 4.0,
              trail_activate_r: float = 0.0, regime_filter: bool = True,
-             scan_step: int = 5, target_cap_r: float = None) -> dict:
+             scan_step: int = 1, swarm: bool = False,
+             factor_mode: str = "live", stop_mode: str = "live_support",
+             target_r_floor: float = 2.0, target_r_cap: float = None,
+             regime_ema: int = 50, require_above_ema50: bool = True,
+             india_f_mode: str = "pit_lagged") -> dict:
     """Options exist for walk-forward variant evidence; defaults are the
-    v3 system (uncapped trailing exit: 3.5ATR trail, 120d max hold).
+    merged v3 system (25 Dec 2026: PR#1 uncapped trailing exit 120d +
+    local dividend-adjusted bars, daily scan, live-support stop parity,
+    India lagged-annual fundamentals, no distance-52w factor term;
+    trail width chosen by merged backtest, docs/BACKTEST.md).
     legacy=True = v1 exactly (F=70, N=S=50, conf>=72, breakout-zone,
-    3R capped target, 2ATR trail, 60d hold)."""
+    raw technical score, 2ATR trail, 5-bar scan, atr2 stop, 3R cap)."""
     if legacy:
         fundamental_score, entry_conf, breakout_zone = 70, 72, True
-        max_extension, trail_atr, hold_days, target_cap_r = None, 2.0, 60, 3.0
+        max_extension, trail_atr, hold_days = None, 2.0, 60
+        target_r_cap = 3.0
+        scan_step, stop_mode, factor_mode = 5, "atr2", "with_dist52"
+        india_f_mode, swarm = "proxy", False
     p = _precompute(df)
-    idx_ema50 = ema(index_df.Close, 50) if index_df is not None else None
+    idx_ema = ema(index_df.Close, regime_ema) if index_df is not None else None
     trades = []
     i = 200
     if signal_start is not None:
@@ -123,13 +204,22 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
         if any(math.isnan(x) for x in t.values()):
             i += scan_step; continue
         entry = float(df.Open.iloc[i + 1]) * (1 + slip)
-        stop = entry - 2 * t["atr"]
-        risk = entry - stop
-        if target_cap_r is None:
-            target = float("inf")
+        if stop_mode == "live_support":
+            # agents.trader parity: wider of swing support / 2ATR,
+            # clamped to [0.5, 3]xATR below entry
+            raw_stop = min(t["support"], entry - 2 * t["atr"]) \
+                if t["support"] < entry else entry - 2 * t["atr"]
+            stop = max(entry - 3 * t["atr"],
+                       min(entry - 0.5 * t["atr"], raw_stop))
         else:
-            target = min(max(t["resistance"], entry + 2 * risk),
-                         entry + target_cap_r * risk)
+            stop = entry - 2 * t["atr"]
+        risk = entry - stop
+        if target_r_cap is None:
+            target = float("inf")  # PR#1 uncapped: trail decides exit
+        else:
+            target = min(max(t["resistance"],
+                             entry + target_r_floor * risk),
+                         entry + target_r_cap * risk)
         if legacy:
             conf = signal(Candidate(ticker, market, entry, target, stop,
                                     adtv=t["adtv"]),
@@ -137,28 +227,38 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
             f_score, t_score, flags = 70, technical_score(t), []
             gates_ok = conf >= entry_conf
         else:
-            t_score = _t_score(p, i, t)
+            t_score = _t_score(p, i, t, factor_mode)
             if fundamental_score is not None:
-                f_score, flags = fundamental_score, []
+                f_score, flags, fund = fundamental_score, [], {}
             else:
-                f_score, flags = pit_fundamental_score(
-                    ticker, market, str(df.index[i].date()))
-            conf = hist_confidence(f_score, t_score)
-            rr = 2.0 if target_cap_r is None else (
+                f_score, flags, fund = pit_fundamentals(
+                    ticker, market, str(df.index[i].date()),
+                    india_f_mode=india_f_mode)
+            swarm_ok, debate_mod = True, 0.0
+            if swarm:
+                swarm_ok, debate_mod, _cons = _swarm_check(
+                    ticker, f_score, t_score, flags, fund,
+                    _factors_at(p, i))
+            conf = hist_confidence(f_score, t_score,
+                                   debate_mod if swarm else 0.0)
+            rr = 2.0 if target_r_cap is None else (
                 (target - entry) / risk if risk > 0 else 0)
             liquid = (t["adtv"] >= (5e7 if market == "IN" else 5e6)
                       and entry >= (20 if market == "IN" else 5))
             gates_ok = (conf >= entry_conf and f_score >= 55
-                        and not flags and liquid and rr >= 1.8)
+                        and not flags and liquid and rr >= 1.8
+                        and swarm_ok)
         regime_ok = True
         if regime_filter and index_df is not None:
             pos = index_df.index.searchsorted(df.index[i], side="right") - 1
-            if pos > 50:
+            if pos > regime_ema:
                 regime_ok = float(index_df.Close.iloc[pos]) > \
-                    float(idx_ema50.iloc[pos])
+                    float(idx_ema.iloc[pos])
         extended = (max_extension is not None
                     and t["price"] > t["ema20"] * (1 + max_extension))
-        if (not gates_ok or t["price"] < t["ema50"] or not regime_ok
+        if (not gates_ok
+                or (require_above_ema50 and t["price"] < t["ema50"])
+                or not regime_ok
                 or extended
                 or (breakout_zone and t["price"] < 0.95 * t["resistance"])):
             i += scan_step; continue
@@ -182,6 +282,8 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
                        "entry_day": str(df.index[i + 1].date()),
                        "exit_day": str(df.index[exit_day].date()),
                        "entry": round(entry, 2), "exit": round(exit_price, 2),
+                       "stop": round(stop, 2),
+                       "target": round(target, 2) if target != float("inf") else None,
                        "reason": reason, "return_pct": round(ret * 100, 2),
                        "confidence": conf, "f_score": round(f_score, 1),
                        "t_score": round(t_score, 1),
@@ -226,16 +328,24 @@ def walk_forward(df, ticker, market, index_df=None, **kw):
 
 def portfolio_equity(frames: dict, trades: list, start_date: str,
                      end_date: str, position_pct: float = 10.0,
-                     max_positions: int = 9) -> dict:
+                     max_positions: int = 9, sizing_mode: str = "fixed",
+                     risk_pct: float = 1.0, max_position_pct: float = 15.0,
+                     sector_map: dict = None, max_sector_pct: float = None,
+                     max_new_per_day: int = None,
+                     dd_halt_pct: float = None) -> dict:
     """Real concurrent-position equity curve: 10% of equity per position
     (PM-style, max 9 concurrent = 90% gross cap), daily mark-to-market
     on closes, cash drag + exposure reported. Trades beyond the
-    concurrency cap are skipped (counted), as the live PM would."""
+    concurrency cap are skipped (counted), as the live PM would.
+    sizing_mode='risk' = live PM parity: notional so stop-loss risk =
+    risk_pct% of equity, capped at max_position_pct% notional.
+    Optional live clamps: sector cap, max new/day, drawdown halt."""
     days = pd.bdate_range(start_date, end_date)
     closes = {tk: df.Close for tk, df in frames.items()}
     cash, positions, curve, exposure = 100.0, [], [], []
     pending = sorted(trades, key=lambda t: t["entry_day"])
     skipped = 0
+    peak = 100.0
     for day in days:
         ds = str(day.date())
         still = []
@@ -250,14 +360,37 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
             / pos["entry"] for pos in positions
             if pos["ticker"] in closes
             and not pd.isna(closes[pos["ticker"]].asof(day)))
+        peak = max(peak, equity_now)
+        halted = (dd_halt_pct is not None and peak > 0
+                  and (peak - equity_now) / peak * 100 >= dd_halt_pct)
+        opened_today = 0
         while pending and pending[0]["entry_day"] <= ds:
             tr = pending.pop(0)
-            if len(positions) >= max_positions:
+            if len(positions) >= max_positions or halted:
                 skipped += 1; continue
-            notional = min(cash, equity_now * position_pct / 100)
+            if max_new_per_day is not None \
+                    and opened_today >= max_new_per_day:
+                skipped += 1; continue
+            if sizing_mode == "risk" and tr.get("stop") \
+                    and tr["entry"] > tr["stop"]:
+                stop_frac = (tr["entry"] - tr["stop"]) / tr["entry"]
+                notional = min(equity_now * max_position_pct / 100,
+                               equity_now * risk_pct / 100 / stop_frac)
+            else:
+                notional = equity_now * position_pct / 100
+            notional = min(cash, notional)
+            if max_sector_pct is not None and sector_map:
+                sec = sector_map.get(tr["ticker"])
+                sec_val = sum(p["notional"] for p in positions
+                              if sector_map.get(p["ticker"]) == sec)
+                if sec and equity_now > 0 and \
+                        (sec_val + notional) / equity_now * 100 \
+                        > max_sector_pct:
+                    skipped += 1; continue
             if notional <= 0:
                 skipped += 1; continue
             cash -= notional
+            opened_today += 1
             positions.append({**tr, "notional": notional})
         mtm = cash + sum(
             pos["notional"] * float(closes[pos["ticker"]].asof(day))
@@ -271,8 +404,13 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
             "skipped_concurrency_cap": skipped,
             "position_pct": position_pct, "max_positions": max_positions}
 
+_EQUITY_KW = ("position_pct", "max_positions", "sizing_mode", "risk_pct",
+              "max_position_pct", "sector_map", "max_sector_pct",
+              "max_new_per_day", "dd_halt_pct")
+
 def portfolio_backtest(frames: dict, market: str, index_df=None,
                        signal_start=None, **kw):
+    eq_kw = {k: kw.pop(k) for k in list(kw) if k in _EQUITY_KW}
     per_ticker, all_trades = {}, []
     for ticker, df in frames.items():
         r = backtest(df, ticker, market, index_df=index_df,
@@ -283,7 +421,7 @@ def portfolio_backtest(frames: dict, market: str, index_df=None,
     all_trades.sort(key=lambda t: t["entry_day"])
     start = signal_start or (all_trades[0]["entry_day"] if all_trades else None)
     end = str(max(df.index[-1] for df in frames.values()).date())
-    eq = portfolio_equity(frames, all_trades, start, end) if start else \
+    eq = portfolio_equity(frames, all_trades, start, end, **eq_kw) if start else \
         {"curve": [100.0], "metrics": equity_metrics([100.0]),
          "avg_exposure_pct": 0, "skipped_concurrency_cap": 0}
     return {"market": market, "per_ticker": per_ticker,

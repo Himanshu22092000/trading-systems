@@ -6,7 +6,8 @@ def trade_metrics(trades: list) -> dict:
     rets = [t["return_pct"] for t in trades]
     if not rets:
         return {"trades": 0, "win_rate": None, "total_return_pct": 0.0,
-                "avg_return_pct": None, "profit_factor": None,
+                "avg_return_pct": None, "avg_win_pct": None,
+                "avg_loss_pct": None, "profit_factor": None,
                 "best_pct": None, "worst_pct": None, "expectancy_pct": None}
     wins = [r for r in rets if r > 0]; losses = [r for r in rets if r <= 0]
     gross_win, gross_loss = sum(wins), abs(sum(losses))

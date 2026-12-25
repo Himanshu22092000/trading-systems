@@ -1,2 +1,34 @@
 {"ts": "2026-12-25T16:42:07.055385", "stats": {"trades": 0, "win_rate": null, "total_return_pct": 0.0, "avg_return_pct": null, "profit_factor": null, "best_pct": null, "worst_pct": null, "expectancy_pct": null, "closed": 0}, "config_version": 1, "hypothesis": null, "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "dividend_adjusted_bars", "verdict": "adopted", "evidence": "non-parameter data fix; IN5y eq +13.5->+21.5 PF flat, honest total return", "applied": true}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "india_lagged_annual_pit", "verdict": "adopted", "evidence": "IN PF 1y .70->.87 2y .65->.75 5y 1.24->1.27 DD24.4->17.5; approx, 5y coverage", "applied": true}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "swarm_in_backtest", "verdict": "adopted_optional", "evidence": "wired swarm=True; US PF up long, IN quorum impossible pre-2021 data artifact; not default", "applied": true}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "trail_atr_3_to_4", "verdict": "accepted", "evidence": "PF/eq/DD up most windows both; trail2 worse trail5 mixed plateau", "applied": true}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "stop_live_support_default", "verdict": "accepted", "evidence": "parity; PF10y IN1.34->1.54 US1.34->1.59 alone", "applied": true}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "scan_step_5_to_1", "verdict": "accepted", "evidence": "parity daily scan; IN2y PF.70->.76 US1y 1.11->1.26 on v3 stack", "applied": true}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "drop_dist52_factor_term", "verdict": "accepted", "evidence": "RankIC negative every period both; small consistent gain", "applied": true}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "entry_conf_70", "verdict": "rejected", "evidence": "IN worse recent/long equity", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "entry_conf_60", "verdict": "rejected", "evidence": "recent IN worse, cost drag up", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "trail2", "verdict": "rejected", "evidence": "worse both recent", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "trail5", "verdict": "rejected", "evidence": "mixed vs trail4", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "trail_activate_1R", "verdict": "rejected", "evidence": "mixed, IN DD worse", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "hold30", "verdict": "rejected", "evidence": "IN worse", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "hold90", "verdict": "rejected", "evidence": "small mixed, not consistent", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "target_cap2", "verdict": "rejected", "evidence": "neutral/slightly worse", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "target_cap4", "verdict": "rejected", "evidence": "neutral", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "ext5", "verdict": "rejected", "evidence": "recent worse both", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "ext12", "verdict": "rejected", "evidence": "US up IN recent down conflict", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "no_extension", "verdict": "rejected", "evidence": "recent weak", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "no_regime_filter", "verdict": "rejected", "evidence": "IN DD27.4%", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "regime_ema200", "verdict": "rejected", "evidence": "IN long much worse", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "no_ema50_requirement", "verdict": "rejected", "evidence": "US up IN down conflict", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "factor_no_momentum", "verdict": "rejected", "evidence": "no consistent gain", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "indicator_only", "verdict": "rejected", "evidence": "no consistent gain", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "factor_only", "verdict": "rejected", "evidence": "worse US, thin IN", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "position15_max6", "verdict": "rejected", "evidence": "equity down", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "position7.5_max12", "verdict": "rejected", "evidence": "equity down", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "risk_sizing_live_clamps_default", "verdict": "rejected", "evidence": "equity down both; live PM more conservative than backtest fixed10% noted", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "sector_cap25", "verdict": "rejected", "evidence": "neutral alone", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "max_new_3", "verdict": "rejected", "evidence": "neutral alone", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "dd_halt15", "verdict": "rejected", "evidence": "permanent halt destroys long windows; live needs reset rule flagged", "applied": false}
+{"ts": "2026-12-25", "round": "fix_v3", "hypothesis": "swarm_default", "verdict": "rejected", "evidence": "IN data artifact + recent PF down; US positive", "applied": false}
 {"ts": "2026-12-25T22:55:00", "config_version": 2, "hypothesis": {"variable": "exit_policy", "from": "3R_cap_trail3_hold60", "to": "uncapped_trail3.5_hold120", "reason": "Capped 2-3R targets cut right-tail winners and inverted confidence calibration; let winners run on 3.5ATR trail"}, "evidence": {"passed": true, "IN_10y_wf_pf": [1.21, 1.37], "US_10y_wf_pf": [1.15, 1.41], "IN_5y_2x_eq_pct": [-10.2, 14.4], "US_5y_2x_eq_pct": [-10.0, 35.6], "IN_10y_no_top3_pf": [1.11, 1.33], "US_10y_no_top3_pf": [1.14, 1.59], "rejected": ["ema200_regime", "stock_ema200", "mom120>0", "dip_rsi50", "rsi_max<=65", "risk1pct_sizing", "no_dist52_bonus", "cooldown10_IN"]}, "applied": true}

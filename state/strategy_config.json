@@ -1,4 +1,4 @@
-{"version": 2, "entry_conf": 65, "max_extension": 0.08, "trail_atr": 3.5,
+{"version": 3, "entry_conf": 65, "max_extension": 0.08, "trail_atr": 4.0,
  "hold_days": 120, "target_cap_r": null, "risk_pct_per_trade": 1.0,
  "max_new_positions_per_day": 3, "max_daily_risk_pct": 2.0,
- "note": "v3: uncapped trailing exit (3.5ATR trail, 120d max hold) — beats v2 across IN+US 10y WF, H1/H2, 2x costs, anti-outlier top-3 removal, and fixes inverted calibration"}
+ "note": "merged v3 25 Dec 2026: PR#1 audit fixes + uncapped trailing exit (120d) reconciled with local dividend-adjusted bars, India lagged-annual PIT, daily scan, live-support stop, no dist52 factor, swarm-in-backtest optional; trail width per merged 5y backtest (docs/BACKTEST.md)"}
