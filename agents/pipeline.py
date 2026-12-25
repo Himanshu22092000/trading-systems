@@ -55,7 +55,8 @@ def run_pipeline(ticker: str, market: str, llm=None,
                     stale_feeds=priced["stale_feeds"])
     candidate = Candidate(ticker, market, proposal["entry"], proposal["target"],
                           proposal["stop_loss"], adtv=tech["adtv"],
-                          red_flags=reports["fundamentals"]["red_flags"])
+                          red_flags=reports["fundamentals"]["red_flags"],
+                          extended=tech["price"] > tech["ema20"] * 1.08)
     risk = risk_review(candidate, scores, proposal)
     out = signal(candidate, scores, proposed=proposal["proposed_action"])
     if capital:
@@ -68,13 +69,14 @@ def run_pipeline(ticker: str, market: str, llm=None,
     out.update({
         "fundamental_score": reports["fundamentals"]["score"],
         "technical_score": reports["technical"]["score"],
-        "rsi": round(tech["rsi"], 1), "name": fund.get("shortName"),
+        "rsi": round(tech["rsi"], 1), "atr": round(tech["atr"], 4), "name": fund.get("shortName"),
         "sector": fund.get("sector"),
         "price_source": priced["price_source"],
         "quote_time": priced["quote_time"],
         "quote_age_seconds": priced["quote_age_seconds"],
         "price_label": priced["price_label"],
         "committee": com["committee_score"],
+        "setups": __import__("core.setups", fromlist=["setup_tags"]).setup_tags(df),
         "votes": [(v["agent"], v["signal"]) for v in com["votes"]],
         "agents": reports, "debate": debate, "proposal": proposal,
         "risk_team": risk,

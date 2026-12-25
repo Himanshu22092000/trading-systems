@@ -1,0 +1,32 @@
+"""Swing Monte Carlo odds, adapted from day-trader-skill
+trader-timemachine (MIT; method only): bootstrap the stock's own daily
+returns (last 252 bars) into N paths over the hold window and report
+target-first / stop-first / neither + average R. Simulation from
+recent bars, not a prediction; seed fixed for reproducibility."""
+import numpy as np, pandas as pd
+
+def odds(df: pd.DataFrame, entry: float, stop: float, target: float,
+         hold_days: int = 60, paths: int = 2000, seed: int = 19) -> dict:
+    rets = df.Close.pct_change().dropna().tail(252).values
+    if len(rets) < 60 or entry <= stop or target <= entry:
+        return {"error": "insufficient history or invalid levels"}
+    rng = np.random.default_rng(seed)
+    draws = rng.choice(rets, size=(paths, hold_days), replace=True)
+    prices = entry * np.cumprod(1 + draws, axis=1)
+    hit_t = (prices >= target).any(axis=1)
+    hit_s = (prices <= stop).any(axis=1)
+    first_t = np.where(hit_t, (prices >= target).argmax(axis=1), 10**9)
+    first_s = np.where(hit_s, (prices <= stop).argmax(axis=1), 10**9)
+    t_first = first_t < first_s
+    s_first = first_s < first_t
+    neither = ~t_first & ~s_first
+    risk = entry - stop
+    final_r = (prices[:, -1] - entry) / risk
+    outcome_r = np.where(t_first, (target - entry) / risk,
+                         np.where(s_first, -1.0, final_r))
+    return {"paths": paths, "hold_days": hold_days, "seed": seed,
+            "target_first_pct": round(float(t_first.mean() * 100), 1),
+            "stop_first_pct": round(float(s_first.mean() * 100), 1),
+            "neither_pct": round(float(neither.mean() * 100), 1),
+            "avg_r": round(float(outcome_r.mean()), 2),
+            "note": "bootstrap of own daily returns; not a prediction"}

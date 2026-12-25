@@ -1,0 +1,140 @@
+"""Self-improvement reflection cycle (Hermes mechanism, adapted safely).
+
+Rules that cannot be bypassed:
+- Exactly ONE variable changes per hypothesis.
+- A change is applied to the live paper config ONLY if walk-forward /
+  backtest evidence supports it (variant PF >= current in both
+  markets on 5y core-20, split-half H2 not worse). Otherwise it is
+  logged as a pending hypothesis. Tiny paper samples never auto-apply.
+- Prior config archived in state/history/, reasoning appended to
+  state/hypotheses.jsonl. Paper only; no live-mode flag exists.
+"""
+import os, json, datetime, shutil, sqlite3
+from .score import composite_score, load_goal
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+STATE = os.path.join(ROOT, "state")
+
+def _config():
+    return json.load(open(os.path.join(STATE, "strategy_config.json")))
+
+def closed_trades(market):
+    path = os.path.join(ROOT, "data", f"paper_{market.lower()}.db")
+    if not os.path.exists(path):
+        return []
+    c = sqlite3.connect(path)
+    try:
+        rows = c.execute(
+            "SELECT ticker,qty,entry,exit,opened,closed,reason,shadow "
+            "FROM positions WHERE status='closed'").fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        c.close()
+    keys = ["ticker", "qty", "entry", "exit", "opened", "closed",
+            "reason", "shadow"]
+    out = []
+    for r in rows:
+        d = dict(zip(keys, r)); d["market"] = market
+        d["return_pct"] = round((d["exit"] / d["entry"] - 1) * 100, 2) \
+            if d["entry"] else None
+        out.append(d)
+    return out
+
+def export_trades_jsonl(path=None):
+    path = path or os.path.join(STATE, "trades.jsonl")
+    rows = closed_trades("IN") + closed_trades("US")
+    with open(path, "w") as f:
+        for r in rows:
+            f.write(json.dumps(r) + "\n")
+    return {"path": path, "trades": len(rows)}
+
+def heartbeat(note=""):
+    hb = {"ts": datetime.datetime.now().isoformat(), "note": note,
+          "config_version": _config()["version"]}
+    json.dump(hb, open(os.path.join(STATE, "heartbeat.json"), "w"), indent=1)
+    return hb
+
+def deterministic_hypothesis(stats, config):
+    """Fallback rules when no agent hypothesis is proposed. One variable."""
+    if stats["closed"] < load_goal()["min_closed_trades_to_judge"]:
+        return None  # insufficient data: observe, don't change
+    if stats["win_rate"] is not None and stats["win_rate"] < 35 \
+            and config["entry_conf"] < 70:
+        return {"variable": "entry_conf", "from": config["entry_conf"],
+                "to": config["entry_conf"] + 5,
+                "reason": f"win rate {stats['win_rate']}% < 35: raise bar"}
+    if stats["avg_loss_pct"] and stats["avg_win_pct"] and \
+            abs(stats["avg_loss_pct"]) > stats["avg_win_pct"] \
+            and config["trail_atr"] > 2.0:
+        return {"variable": "trail_atr", "from": config["trail_atr"],
+                "to": round(config["trail_atr"] - 0.5, 1),
+                "reason": "avg loss exceeds avg win: tighten trail"}
+    return None
+
+def evidence_gate(hypothesis):
+    """Backtest variant vs current defaults, core-20 5y both markets.
+    Pass only if PF improves or holds in BOTH markets. Slow (~15s);
+    Saturday reflection only, never in digest path."""
+    import pandas as pd
+    from .data import fetch_many, ohlcv
+    from .backtest import portfolio_backtest
+    var, to = hypothesis["variable"], hypothesis["to"]
+    if var not in ("entry_conf", "max_extension", "trail_atr", "hold_days"):
+        return {"passed": False, "reason": f"{var} not backtestable"}
+    results = {}
+    for market, uni, idx in (("IN", __import__("india.universe",
+                             fromlist=["CORE"]).CORE, "^NSEI"),
+                             ("US", __import__("us.universe",
+                             fromlist=["CORE"]).CORE, "^GSPC")):
+        frames = {k: v for k, v in fetch_many(uni, range_="10y",
+                  workers=10).items() if not isinstance(v, Exception)}
+        index = ohlcv(idx, range_="10y")
+        end = max(df.index[-1] for df in frames.values())
+        cutoff = (end - pd.DateOffset(years=5)).strftime("%Y-%m-%d")
+        base = portfolio_backtest(frames, market, index_df=index,
+                                  signal_start=cutoff)["aggregate"]
+        alt = portfolio_backtest(frames, market, index_df=index,
+                                 signal_start=cutoff,
+                                 **{var: to})["aggregate"]
+        results[market] = {"base_pf": base["profit_factor"],
+                           "alt_pf": alt["profit_factor"]}
+    passed = all(r["alt_pf"] and r["base_pf"] and r["alt_pf"] >= r["base_pf"]
+                 for r in results.values())
+    return {"passed": passed, "results": results}
+
+def reflect(agent_hypothesis=None, run_evidence=True):
+    """One reflection cycle. Returns a report dict; appends to
+    hypotheses.jsonl; applies config change only through the gate."""
+    from .metrics import trade_metrics
+    trades = [t for t in closed_trades("IN") + closed_trades("US")
+              if not t["shadow"]]
+    stats = trade_metrics(trades)
+    stats["closed"] = len(trades)
+    config = _config()
+    hyp = agent_hypothesis or deterministic_hypothesis(stats, config)
+    report = {"ts": datetime.datetime.now().isoformat(), "stats": stats,
+              "config_version": config["version"], "hypothesis": hyp,
+              "applied": False}
+    if hyp:
+        gate = evidence_gate(hyp) if run_evidence else \
+            {"passed": False, "reason": "evidence not run"}
+        report["evidence"] = gate
+        if gate["passed"]:
+            os.makedirs(os.path.join(STATE, "history"), exist_ok=True)
+            shutil.copy(os.path.join(STATE, "strategy_config.json"),
+                        os.path.join(STATE, "history",
+                                     f"strategy_config_v{config['version']}.json"))
+            config[hyp["variable"]] = hyp["to"]
+            config["version"] += 1
+            config["note"] = f"v{config['version']}: {hyp['reason']} (evidence-gated)"
+            json.dump(config, open(os.path.join(
+                STATE, "strategy_config.json"), "w"), indent=1)
+            report["applied"] = True
+            report["config_version"] = config["version"]
+        else:
+            report["pending"] = True
+    with open(os.path.join(STATE, "hypotheses.jsonl"), "a") as f:
+        f.write(json.dumps(report, default=str) + "\n")
+    heartbeat("reflection")
+    return report

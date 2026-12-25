@@ -136,7 +136,21 @@ def _pit_value(facts, concept, as_of):
         return None
     return max(pool, key=lambda r: (r.get("end", ""), r["filed"]))["val"]
 
-def fundamentals_as_of(ticker: str, market: str, as_of: str) -> dict:
+def _pit_growth(facts, as_of):
+    """YoY growth of latest annual revenue filed <= as_of."""
+    for concept in ("RevenueFromContractWithCustomerExcludingAssessedTax",
+                    "Revenues"):
+        rows = [r for r in _pit_rows(facts, concept, as_of)
+                if r.get("fp") == "FY"]
+        by_end = {}
+        for r in rows:
+            by_end[r["end"]] = r["val"]
+        ends = sorted(by_end)
+        if len(ends) >= 2 and by_end[ends[-2]]:
+            return by_end[ends[-1]] / by_end[ends[-2]] - 1
+    return None
+
+def fundamentals_as_of(ticker: str, market: str, as_of: str, facts=None) -> dict:
     """Point-in-time fundamentals. US: EDGAR filing-date fenced.
     India: no free filing-date API found — returns latest with an explicit
     pit=False marker; backtests must treat India F-score as approximate
@@ -144,7 +158,8 @@ def fundamentals_as_of(ticker: str, market: str, as_of: str) -> dict:
     if market != "US":
         f = fundamentals(ticker); f["pit"] = False; f["as_of"] = as_of
         return f
-    facts = edgar_facts(ticker)
+    if facts is None:
+        facts = edgar_facts(ticker)
     rev = _pit_value(facts, "RevenueFromContractWithCustomerExcludingAssessedTax", as_of) \
         or _pit_value(facts, "Revenues", as_of)
     net = _pit_value(facts, "NetIncomeLoss", as_of)
@@ -159,7 +174,8 @@ def fundamentals_as_of(ticker: str, market: str, as_of: str) -> dict:
         "profitMargins": (net/rev) if net and rev else None,
         "operatingCashflow": ocf,
         "freeCashflow": (ocf-capex) if ocf is not None and capex is not None else ocf,
-        "revenueGrowth": None, "trailingPE": None,  # need price/PIT shares
+        "revenueGrowth": _pit_growth(facts, as_of),
+        "trailingPE": None,  # need price/PIT shares
         "sector": None, "shortName": facts.get("entityName"),
     }
 

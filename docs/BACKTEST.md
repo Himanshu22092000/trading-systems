@@ -88,3 +88,87 @@ folds (there is no parameter fitting at all currently).
    (This makes numbers worse/more honest, not better.)
 3. Walk-forward folds rescanned all prior history (O(n²), minutes per
    ticker on 10y); folds now start scanning at the fold boundary.
+
+---
+
+# v2 diagnosis + fixes — 25 Dec 2026 (user: "if there any issue find kindly fix it")
+
+## Why v1 had no edge (evidence, core 20, 5y)
+1. **Backtest never tested the live system.** F fixed 70 + N=S=50 made
+   confidence = 42 + 0.30×T, so the ≥72 entry bar required technical
+   score exactly 100. All 592 trades in the 5y matrix had confidence
+   exactly 72 — every entry was a maxed-out breakout. Live T is a
+   0.6 indicator / 0.4 factor blend; backtest used raw indicator score.
+2. **Signals have weak/negative predictive power.** Cross-sectional
+   RankIC (20d forward, sampled every 10 bars, 5y): technical score
+   IN −0.020 / US −0.035; factor score IN +0.004 / US −0.027;
+   momentum-60 IN −0.002 / US −0.029; distance-from-52w-high
+   US −0.066 (buying near highs predicted *worse* returns — the
+   breakout-zone filter was actively harmful).
+3. **Exit payoff too thin.** 76–77% of exits were stops (incl. trailing),
+   avg win IN +4.9% / US +5.5% vs avg loss −3.1% / −3.0%, win rate
+   36–40% → expectancy ≈ 0 before friction error.
+4. **Equity curve was fiction-adjacent**: 10% notional sequential
+   approximation, no concurrency cap, no cash-drag/exposure reporting.
+5. **Costs**: IN 0.42% RT (STT both sides + fees + 0.15%/side slippage)
+   is plausible-conservative for Groww delivery. US 0.35% RT excludes
+   INDmoney FX spread (~0.3%/order observed Dec 2026); with FX the US
+   round trip is ~0.9% — the 2x-cost column is the honest US proxy.
+
+## Fixes (genuine issues, not curve-fitting)
+- Scoring parity: T = live 0.6/0.4 blend; F = SEC EDGAR point-in-time
+  (filing-date fenced, incl. YoY revenue growth) for US; India F =
+  labelled neutral proxy 60 (no free PIT source; today's .info never
+  used in history). N/S unavailable → weights renormalise 54F/46T.
+- BUY bar aligned live+backtest at confidence ≥65 (High band);
+  anti-extension veto live+backtest (price > EMA20×1.08 = chasing);
+  breakout-zone filter removed (negative RankIC evidence).
+- Trailing stop 2ATR → 3ATR (variant table below; paper book now
+  trails identically). Initial stop/target unchanged (2ATR / 2–3R).
+- Proper portfolio equity: concurrent 10% positions, max 9 (90% gross
+  cap), daily MTM, exposure % + skipped-by-cap reported.
+- Vectorised indicators (5y matrix: minutes → seconds); legacy mode
+  (`--legacy`) reproduces v1 numbers exactly for comparison.
+
+## Variant evidence (5y, split-half PF; defaults chosen for robustness,
+## not max return — H2 = last 2.5y)
+| Variant | IN PF / eq / H1 / H2 | US PF / eq / H1 / H2 |
+|---|---|---|
+| v2 conf65 | 1.21 / +20.4% / 1.58 / 0.73 | 1.14 / +12.8% / 1.46 / 0.93 |
+| conf70 | 1.21 / +15.2% / 1.61 / 0.70 | 1.17 / +17.0% / 1.53 / 0.93 |
+| breakout zone (v1 filter) | 1.09 / +1.1% / 1.42 / 0.70 | 1.17 / +13.2% / 1.44 / 0.97 |
+| trail 3ATR | 1.26 / +18.4% / 1.73 / 0.69 | 1.22 / +21.3% / 1.56 / 0.97 |
+| conf65+ext8+trail3 (adopted) | 1.24 / +13.5% / 1.69 / 0.70 | 1.18 / +21.0% / 1.45 / 1.01 |
+| no regime filter | 1.14 / +17.9% / 1.43 / 0.77 | 1.13 / +17.7% / 1.36 / 0.96 |
+
+**Warning: H2 PF < 1 in both markets for nearly every variant** — the
+edge, such as it was, decayed in the last 2.5 years. Recent windows
+(IN 2y PF 0.65) are hostile. This is not a proven system.
+
+## v2 results (core 20; equity = concurrent-position curve)
+| Mkt | Win | Trades | Win% | PF | Equity | Sharpe | MaxDD | Exposure | Index B&H |
+|---|---|---|---|---|---|---|---|---|---|
+| IN | 2y | 206 | 30.6% | 0.65 | −11.9% | −0.75 | 12.9% | 51% | +6.5% |
+| IN | 3y | 361 | 36.3% | 1.01 | +1.0% | 0.08 | 22.1% | 56% | +17.9% |
+| IN | 5y | 652 | 39.9% | 1.24 | +13.5% | 0.33 | 22.0% | 55% | +48.7% |
+| US | 2y | 176 | 33.5% | 1.02 | −0.8% | −0.02 | 8.3% | 46% | +23.0% |
+| US | 3y | 312 | 38.5% | 1.19 | +11.9% | 0.50 | 8.3% | 53% | +55.6% |
+| US | 5y | 448 | 36.4% | 1.18 | +21.0% | 0.49 | 9.0% | 49% | +55.1% |
+
+2x costs: IN 5y equity −6.8% (PF 1.02), US 5y −0.3% (PF 1.00);
+2y cells deeply negative. Walk-forward 5y (fold-reset): IN PF 1.24,
+US PF 1.19. Before/after 5y: IN equity +2.4%→+13.5%, PF 1.05→1.24;
+US +0.9%→+21.0%, PF 1.02→1.18 (equity definitions also changed —
+concurrent vs sequential — so trade PF is the cleaner comparison).
+
+## Honest verdict
+Better, still not good. v2 trails buy-hold on return in every window
+(partly mechanical: ~50% average exposure in bull markets), with
+lower US drawdown (9% vs index) but worse India drawdown (22%).
+Risk-adjusted: US Sharpe ~0.5 over 5y is respectable for a swing
+system; India recent performance is poor. Remaining limits: India F
+proxy, no historical news/sentiment, survivorship bias, RankIC of
+the technical pillar is negative — the 2-week paper test + Saturday
+reflection must decide whether the live F/N/S pillars rescue it.
+Paper only. No parameter was tuned on the full sample and claimed
+as edge; adopted defaults are documented above with split-half data.

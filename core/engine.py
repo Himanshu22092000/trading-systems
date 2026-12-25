@@ -21,6 +21,7 @@ class Candidate:
     red_flags: list = field(default_factory=list)
     earnings_within_48h: bool = False
     circuit_last_session: bool = False
+    extended: bool = False  # price > EMA20 x1.08: chasing, vetoed
 
     @property
     def risk_reward(self) -> float:
@@ -31,12 +32,13 @@ def veto_reasons(c: Candidate, s: Scores) -> list:
     r = []
     if s.fundamental < 55: r.append("fundamentals_below_55")
     if c.red_flags: r.append("red_flags:" + ",".join(c.red_flags))
-    if confidence(s) < 50: r.append("confidence_below_50")
+    if confidence(s) < 65: r.append("confidence_below_65")  # BUY bar = High band; backtest parity
     if c.market == "IN" and (c.adtv < 5e7 or c.entry < 20): r.append("illiquid_in")
     if c.market == "US" and (c.adtv < 5e6 or c.entry < 5): r.append("illiquid_us")
     if c.risk_reward < 1.8: r.append("risk_reward_below_1.8")
     if c.earnings_within_48h: r.append("earnings_within_48h")
     if c.circuit_last_session: r.append("circuit_last_session")
+    if c.extended: r.append("extended_above_ema20_8pct")
     return r
 
 def signal(c: Candidate, s: Scores, proposed: str = "BUY") -> dict:

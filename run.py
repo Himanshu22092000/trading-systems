@@ -11,8 +11,13 @@ Subcommands:
                           --full = 500, slow, survivorship-biased)
     python run.py paper IN|US      paper portfolio + shadow-veto report
     python run.py quote TICKER...  near-real-time quote + timestamp + age
+    python run.py odds TICKER      Monte Carlo target/stop odds for a plan
+                         [--entry X --stop Y --target Z] (default: scan plan)
     python run.py calendar IN|US
     python run.py dashboard        local dashboard on 127.0.0.1:8501
+    python run.py reflect          self-improvement reflection (evidence-gated)
+    python run.py score            composite score vs state/goal.yaml
+    python run.py export-trades    paper trades -> state/trades.jsonl
 Signals + paper only. No broker orders anywhere.
 """
 import sys, json
@@ -28,6 +33,11 @@ def cmd_scan(market, full=True, as_json=False, record_signals=True, top=40):
     from core import portfolio
     stats = {}
     results = scan(_universe(market, full), market, stats=stats)
+    try:
+        from core.reflection import heartbeat
+        heartbeat(f"scan {market} {stats.get('total_secs')}s")
+    except Exception:
+        pass
     print(f"{market} scan: universe {stats['universe']} | fetched "
           f"{stats['fetched']} | errors {stats['errors']} | liquid "
           f"{stats['eligible']} | shortlist {stats['shortlist']} | "
@@ -53,6 +63,7 @@ def cmd_scan(market, full=True, as_json=False, record_signals=True, top=40):
                   f"target {r['target']} stop {r['stop_loss']} "
                   f"conf {r['confidence']}/100 RR {r['risk_reward']} "
                   f"rank {r.get('composite_rank','-')} "
+                  f"{','.join(r.get('setups') or [])} "
                   f"{' '.join(r['veto_reasons'])}")
             shown += 1
     buys = sum(1 for r in results if r.get("action") == "BUY")
@@ -69,7 +80,7 @@ def _fetch_range(years):
     # 25 Dec 2026). 2-3y windows fetch 5y, 5y window fetches 10y.
     return "10y" if years >= 5 else "5y"
 
-def cmd_backtest(market, full=False, walk=False, years=2, cost_mult=1.0):
+def cmd_backtest(market, full=False, walk=False, years=2, cost_mult=1.0, legacy=False):
     import pandas as pd
     from core.data import ohlcv
     from core.backtest import portfolio_backtest, walk_forward, benchmarks
@@ -92,7 +103,7 @@ def cmd_backtest(market, full=False, walk=False, years=2, cost_mult=1.0):
         agg = []
         for tk, df in frames.items():
             r = walk_forward(df, tk, market, index_df=index,
-                             cost_mult=cost_mult)
+                             cost_mult=cost_mult, legacy=legacy)
             agg.append(r)
             print(tk, "folds", r["folds"], "fold returns %",
                   r["fold_returns_pct"], "aggregate", r["aggregate"])
@@ -103,10 +114,11 @@ def cmd_backtest(market, full=False, walk=False, years=2, cost_mult=1.0):
               json.dumps(trade_metrics(all_trades)))
     else:
         r = portfolio_backtest(frames, market, index_df=index,
-                               signal_start=cutoff, cost_mult=cost_mult)
+                               signal_start=cutoff, cost_mult=cost_mult, legacy=legacy)
         print(json.dumps({k: r[k] for k in
                           ("per_ticker", "aggregate", "equity",
-                           "sharpe_trades", "note")}, indent=1))
+                           "avg_exposure_pct", "skipped_concurrency_cap",
+                           "note")}, indent=1))
         print("benchmarks:", json.dumps(benchmarks(frames, index, cutoff)))
 
 def cmd_paper(market):
@@ -137,12 +149,31 @@ def cmd_quote(tickers):
         print(f"{tk:14} {q['price']}  @{q['market_time'][:19]}Z  "
               f"{format_age(q['age_seconds'])}  [{state}, {q['source']}]")
 
+def cmd_odds(ticker, entry=None, stop=None, target=None):
+    from core.data import ohlcv
+    from core.timemachine import odds
+    df = ohlcv(ticker)
+    if entry is None:
+        from core.screener import analyse
+        market = "IN" if ticker.endswith(".NS") else "US"
+        r = analyse(ticker, market, df=df)
+        entry, stop, target = r["entry"], r["stop_loss"], r["target"]
+        print(ticker, r["action"], "conf", r["confidence"],
+              "setups", ",".join(r.get("setups") or []))
+    print(f"plan entry {entry} stop {stop} target {target}")
+    print(json.dumps(odds(df, entry, stop, target), indent=1))
+
 def main(argv):
     if not argv:
         print(__doc__); return 1
     if argv[0].upper() in ("IN", "US"):  # original digest invocation
         cmd_scan(argv[0].upper()); return 0
     cmd, rest = argv[0], argv[1:]
+    if cmd == "odds":
+        def _f(name):
+            return float(rest[rest.index(name) + 1]) if name in rest else None
+        cmd_odds(rest[0], _f("--entry"), _f("--stop"), _f("--target"))
+        return 0
     if cmd == "quote":
         if not rest:
             print(__doc__); return 1
@@ -155,7 +186,7 @@ def main(argv):
     elif cmd == "backtest":
         def _opt(name, default, cast):
             return cast(rest[rest.index(name) + 1]) if name in rest else default
-        cmd_backtest(market, full="--full" in rest,
+        cmd_backtest(market, full="--full" in rest, legacy="--legacy" in rest,
                      walk="--walk-forward" in rest,
                      years=_opt("--years", 2, int),
                      cost_mult=_opt("--cost-mult", 1.0, float))
@@ -164,6 +195,22 @@ def main(argv):
     elif cmd == "calendar":
         from core.calendar import market_status
         print(json.dumps(market_status(market), indent=1))
+    elif cmd == "reflect":
+        from core.reflection import reflect
+        print(json.dumps(reflect(), indent=1, default=str))
+    elif cmd == "score":
+        from core import portfolio
+        from core.score import composite_score
+        from core.metrics import equity_metrics
+        for m in ("IN", "US"):
+            curve = [e for _, e in portfolio.equity_curve(m)] or [portfolio.CAPITAL[m]]
+            eq = equity_metrics(curve)
+            print(m, json.dumps(composite_score(
+                eq["total_return_pct"] or 0, eq["max_drawdown_pct"] or 0,
+                eq["sharpe"])))
+    elif cmd == "export-trades":
+        from core.reflection import export_trades_jsonl
+        print(export_trades_jsonl())
     elif cmd == "dashboard":
         from dashboard.app import serve
         serve()

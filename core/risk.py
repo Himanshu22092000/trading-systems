@@ -89,3 +89,17 @@ def kelly_fraction(win_rate, avg_win, avg_loss, cap=0.10):
     b = avg_win / avg_loss
     f = win_rate - (1 - win_rate) / b
     return round(max(0.0, min(cap, f / 2)), 4)  # half-Kelly, capped
+
+def daily_risk_budget(opened_today, capital, new_risk_amount,
+                      max_daily_risk_pct=2.0, max_new_positions=3):
+    """Day-trader-skill trader-risk/budget lesson, swing version: cap
+    total new risk taken in one day and new positions per day, so a
+    500-stock scan cannot open 60 correlated bets in one morning.
+    opened_today: list of risk amounts already taken today."""
+    reasons = []
+    if len(opened_today) >= max_new_positions:
+        reasons.append("max_new_positions_per_day")
+    if capital > 0 and (sum(opened_today) + new_risk_amount) \
+            / capital * 100 > max_daily_risk_pct:
+        reasons.append("daily_risk_budget")
+    return reasons

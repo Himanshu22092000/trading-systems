@@ -63,15 +63,15 @@ but today's constituents tested backwards = survivorship bias, so
 full-universe backtest returns are flattered and not comparable.
 
 ## Honest backtest tearsheet (25 Dec 2026) — edge NOT proven
-Full matrix in `docs/BACKTEST.md` (IN+US × 2/3/5y, core 20, 1x/2x
-costs, walk-forward 5y). **Trails index buy-hold in every window.**
-Trade-sum at 1x costs: IN 2y −70.9% (87 trades, PF 0.65), IN 3y
-−103.6%, IN 5y +26.6% (PF 1.05) vs Nifty +48.7%; US 2y +17.3%,
-US 3y +83.6% (PF 1.21), US 5y +12.3% vs S&P +55.1%. **Every cell
-negative at 2x costs.** Known limitations: backtest fundamental score
-fixed at 70 (EDGAR PIT not yet wired into backtest loop; India no
-free PIT), news/sentiment neutral in history, survivorship bias.
-**Paper only until forward results prove edge.**
+Full matrix + v2 diagnosis in `docs/BACKTEST.md`. v1 backtest was
+broken as a test (confidence bar required technical score exactly
+100; all trades conf 72). v2: live-parity scoring, EDGAR PIT
+fundamentals (US), India F proxy, anti-extension veto, 3ATR trail,
+concurrent-position equity. 5y core-20: IN PF 1.24, equity +13.5%,
+DD 22%, exposure 55% vs Nifty +48.7%; US PF 1.18, equity +21.0%,
+DD 9%, Sharpe 0.49 vs S&P +55.1%. Recent 2y: IN PF 0.65 (poor),
+US PF 1.02. Split-half PF <1 in last 2.5y both markets — edge
+decayed. **Paper only until forward results prove edge.**
 
 ## Data (free)
 Yahoo chart API + yfinance fundamentals (live only, never backtest),

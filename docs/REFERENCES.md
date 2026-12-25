@@ -34,3 +34,35 @@ dates, India lagged 45d), RSS mirage (headlines archived daily from now;
 pre-archive news disabled/reweighted 54F/46T), double-counting correlated
 signals, DST/holiday drift (zoneinfo + explicit calendars), cron
 double-entries (idempotency keys).
+
+## #11 jakeschincariol/day-trader-skill (added 25 Dec 2026, user request)
+MIT licence; 11 Claude skills for day trading, paper-default, nothing
+places orders alone. Adapted to swing + India/US + paper-only;
+our own implementation, no code copied.
+- trader-scanner daily setups → `core/setups.py` (20d breakout, bull
+  flag, reclaimed EMA20, oversold/bounce tags on every signal)
+- trader-timemachine Monte Carlo → `core/timemachine.py` +
+  `run.py odds TICKER` (bootstrap daily returns, target/stop/neither %)
+- trader-risk + trader-budget limits → `core/risk.py:daily_risk_budget`
+  (max 3 new positions/day, 2% new risk/day) wired into paper book;
+  exit-never-blocked principle kept in check_exits
+- trader-exit plan-before-entry → already core (ATR stop/target/trail)
+- trader-news/analyst/alerts → already covered (RSS classifier, EDGAR,
+  price alerts); premarket routine → custom skill
+  `~/workspace/custom-skills/swing_trader_digest/SKILL.md`
+- Rejected: intraday ORB/entry timing, flat-by-close, PDT, broker
+  executor (Alpaca), Pelosi tracker, options/crypto.
+
+## Self-improvement loop (Hermes example, adapted 25 Dec 2026)
+User supplied a "Hermes self-improving trading agent" lesson as an
+example. NOT adopted: Railway deploy, referral links, curl|bash
+installers, crypto/ccxt, live-mode flags. Adapted mechanism only:
+`state/goal.yaml` (explicit success/failure criteria, defaults are
+labelled assumptions), `core/score.py` (composite [-1,+1] vs goal),
+`core/reflection.py` (every 10 closed paper trades + Saturday review:
+one-variable hypothesis, prior config archived in `state/history/`,
+reasoning in `state/hypotheses.jsonl`, applied ONLY if backtest
+evidence gate passes in both markets — otherwise pending).
+Saturday self-improvement cron runs `run.py reflect` + `run.py score`
+and reports score/verdict/hypothesis outcome. Heartbeat:
+`state/heartbeat.json` updated per scan for digest health checks.

@@ -2,3 +2,5 @@
 data/
 upstream/
 __pycache__/
+state/heartbeat.json
+state/trades.jsonl

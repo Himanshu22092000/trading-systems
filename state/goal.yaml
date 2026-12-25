@@ -1,0 +1,10 @@
+# Paper-test goal (Hermes-style explicit success/failure criteria).
+# Defaults are ASSUMPTIONS set 25 Dec 2026 — user can change any value.
+# Window: 28 Dec 2026 - 8 Jan 2027 market-open days, paper only.
+target_return_pct: 3.0        # over the 2-week window, per market book
+max_drawdown_pct: 8.0
+min_sharpe: 0.5               # annualised from daily equity snapshots
+reflection_every_closed_trades: 10
+min_closed_trades_to_judge: 20  # below this, verdict = insufficient data
+success: return >= target AND drawdown <= max AND sharpe >= min
+failure: drawdown > max OR (enough trades AND return < 0)
