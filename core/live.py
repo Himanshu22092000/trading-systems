@@ -71,18 +71,21 @@ def live_quote(ticker, now=None, use_cache=True):
     _cache[ticker] = (now_epoch, quote)
     return dict(quote)
 
-def live_quotes(tickers, now=None):
-    """Batch quotes, sequential with pacing. Failures map to None so one
-    bad ticker never kills a scan."""
-    out = {}
-    for i, tk in enumerate(tickers):
-        if i and tk not in _cache:
-            time.sleep(PACE_SECONDS)
+def live_quotes(tickers, now=None, workers=10):
+    """Batch quotes, bounded-concurrency (500-stock shortlists would take
+    minutes sequentially). Failures map to None so one bad ticker never
+    kills a scan."""
+    from concurrent.futures import ThreadPoolExecutor
+    def one(tk):
         try:
-            out[tk] = live_quote(tk, now=now)
+            return tk, live_quote(tk, now=now)
         except Exception:
-            out[tk] = None
-    return out
+            return tk, None
+    tickers = list(tickers)
+    if len(tickers) <= 2:
+        return dict(one(tk) for tk in tickers)
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        return dict(ex.map(one, tickers))
 
 def format_age(age_seconds):
     if age_seconds < 90:

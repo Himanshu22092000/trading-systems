@@ -10,8 +10,8 @@ no API keys, free data only. Educational, not financial advice.**
 ## Quick start
 ```bash
 python3 -m venv .venv && .venv/bin/pip install pandas numpy yfinance
-.venv/bin/python run.py IN            # digest scan (core 20), records paper
-.venv/bin/python run.py US --full     # expanded 50-name universe
+.venv/bin/python run.py IN            # digest scan: full Nifty 500, records paper
+.venv/bin/python run.py scan US --core  # original core 20 only
 .venv/bin/python run.py backtest US   # portfolio backtest + metrics
 .venv/bin/python run.py backtest IN --walk-forward
 .venv/bin/python run.py paper IN      # paper book + shadow-veto audit
@@ -43,11 +43,24 @@ never qualifies: the fundamentals gate is absolute.
   event classifier, turbulence/regime gates, calendar, data (Yahoo +
   SEC EDGAR point-in-time), backtest (walk-forward), evaluation
   (purged WF, DSR, bootstrap, calibration), metrics, models
-- `india/`, `us/` — universes (core 20 / expanded 50), cost models
+- `india/`, `us/` — universes (Nifty 500 / S&P 500 full, core 20 quick), cost models
 - `config/` — scoring.yaml, india.yaml, us.yaml (+ `config.py`)
 - `dashboard/` — local read-only dashboard (stdlib)
 - `docs/REFERENCES.md` — per-repo method map; `ARCHITECTURE.md` — design
 - `upstream/` — reference clones of the 10 repos (gitignored, not run)
+
+## Universes: 500 per market (25 Dec 2026)
+India = Nifty 500 (`india/nifty500.txt`, NSE official constituents CSV,
+retrieved 2026-12-25); US = S&P 500 (`us/sp500.txt`, 503 incl. share
+classes, Wikipedia list retrieved 2026-12-25). Digest scans the full
+500 by default (`--core` = original 20). Two-stage screen: parallel
+daily bars + technical/liquidity prefilter for all 500, fundamentals +
+live quotes + full agent pipeline only for the top-100 shortlist.
+Measured 25 Dec (market closed): cold scan ~55s/market (499/500 IN,
+503/503 US fetched; BAGMANE.NS 404 on Yahoo), warm cache ~5-6s.
+Backtest still defaults to core 20 for speed; `--full` runs the 500
+but today's constituents tested backwards = survivorship bias, so
+full-universe backtest returns are flattered and not comparable.
 
 ## Honest backtest tearsheet (25 Dec 2026) — edge NOT proven
 Full matrix in `docs/BACKTEST.md` (IN+US × 2/3/5y, core 20, 1x/2x

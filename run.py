@@ -1,11 +1,14 @@
 """CLI.
 
 Backward compatible (scheduled digests depend on this):
-    python run.py IN|US            scan core universe, record, print
+    python run.py IN|US            scan full 500 universe, record, print
 Subcommands:
-    python run.py scan IN|US [--full] [--json]
+    python run.py scan IN|US [--core] [--json] [--top N]
+                         (default: Nifty 500 / S&P 500, two-stage screen;
+                          --core = original 20; --full kept as alias)
     python run.py backtest IN|US [--full] [--walk-forward] [--years N]
-                         [--cost-mult X]   (default: core 20, 2y, 1x costs)
+                         [--cost-mult X]   (default: core 20, 2y, 1x costs;
+                          --full = 500, slow, survivorship-biased)
     python run.py paper IN|US      paper portfolio + shadow-veto report
     python run.py quote TICKER...  near-real-time quote + timestamp + age
     python run.py calendar IN|US
@@ -19,14 +22,23 @@ def _universe(market, full=False):
                      fromlist=["UNIVERSE", "CORE"])
     return mod.UNIVERSE if full else mod.CORE
 
-def cmd_scan(market, full=False, as_json=False, record_signals=True):
+def cmd_scan(market, full=True, as_json=False, record_signals=True, top=40):
     from core.screener import scan
     from core.paper import record
     from core import portfolio
-    results = scan(_universe(market, full), market)
+    stats = {}
+    results = scan(_universe(market, full), market, stats=stats)
+    print(f"{market} scan: universe {stats['universe']} | fetched "
+          f"{stats['fetched']} | errors {stats['errors']} | liquid "
+          f"{stats['eligible']} | shortlist {stats['shortlist']} | "
+          f"{stats['total_secs']}s (fetch {stats['fetch_secs']}s) | "
+          f"market {'open' if stats['market_open'] else 'closed'}")
+    shown = 0
     for r in results:
         if "error" in r:
-            print(r["ticker"], "ERROR", r["error"]); continue
+            continue
+        if r.get("stage") == "screened_out":
+            continue  # counted above; full list via --json
         if record_signals:
             record(r)
             portfolio.consider_signal(r, sector=r.get("sector"))
@@ -34,13 +46,21 @@ def cmd_scan(market, full=False, as_json=False, record_signals=True):
             print(json.dumps({k: v for k, v in r.items()
                               if k not in ("agents", "debate", "risk_team")},
                              default=str))
-        else:
+            shown += 1
+        elif shown < top or r["action"] == "BUY":
             print(f"{r['ticker']:14} {r['action']:4} entry {r['entry']} "
                   f"[{r.get('price_label', 'daily close')}] "
                   f"target {r['target']} stop {r['stop_loss']} "
                   f"conf {r['confidence']}/100 RR {r['risk_reward']} "
                   f"rank {r.get('composite_rank','-')} "
                   f"{' '.join(r['veto_reasons'])}")
+            shown += 1
+    buys = sum(1 for r in results if r.get("action") == "BUY")
+    errs = [r for r in results if "error" in r]
+    print(f"shortlist BUY {buys} | shown {shown} of {stats['shortlist']} "
+          f"shortlisted | screened out "
+          f"{stats['fetched'] - stats['shortlist']} | errors {len(errs)}"
+          + (f" e.g. {errs[0]['ticker']}: {errs[0]['error'][:60]}" if errs else ""))
     return results
 
 def _fetch_range(years):
@@ -55,12 +75,14 @@ def cmd_backtest(market, full=False, walk=False, years=2, cost_mult=1.0):
     from core.backtest import portfolio_backtest, walk_forward, benchmarks
     rng = _fetch_range(years)
     index = ohlcv("^NSEI" if market == "IN" else "^GSPC", range_=rng)
+    from core.data import fetch_many
+    got = fetch_many(_universe(market, full), range_=rng, workers=10)
     frames = {}
-    for tk in _universe(market, full):
-        try:
-            frames[tk] = ohlcv(tk, range_=rng)
-        except Exception as e:
-            print(tk, "ERROR", e)
+    for tk, df in got.items():
+        if isinstance(df, Exception):
+            print(tk, "ERROR", df)
+        else:
+            frames[tk] = df
     end = max(df.index[-1] for df in frames.values())
     cutoff = (end - pd.DateOffset(years=years)).strftime("%Y-%m-%d")
     print(f"{market} backtest: {len(frames)} tickers, signal window "
@@ -127,7 +149,9 @@ def main(argv):
         cmd_quote(rest); return 0
     market = rest[0].upper() if rest else "IN"
     if cmd == "scan":
-        cmd_scan(market, full="--full" in rest, as_json="--json" in rest)
+        cmd_scan(market, full="--core" not in rest,
+                 as_json="--json" in rest,
+                 top=int(rest[rest.index("--top") + 1]) if "--top" in rest else 40)
     elif cmd == "backtest":
         def _opt(name, default, cast):
             return cast(rest[rest.index(name) + 1]) if name in rest else default

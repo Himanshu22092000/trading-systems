@@ -15,8 +15,10 @@ from .portfolio_manager import portfolio_decision
 
 def run_pipeline(ticker: str, market: str, llm=None,
                  capital: float = None, held: list = None,
-                 quote: dict = None, market_open: bool = None) -> dict:
-    df = ohlcv(ticker)
+                 quote: dict = None, market_open: bool = None,
+                 df=None, fund: dict = None) -> dict:
+    if df is None:
+        df = ohlcv(ticker)
     tech = technicals(df)
     # Near-real-time entry: live Yahoo 1m quote only when the market is
     # open and the quote is fresh (<20m; NSE may lag ~15m). Otherwise
@@ -33,7 +35,8 @@ def run_pipeline(ticker: str, market: str, llm=None,
     priced = resolve_entry(market, tech["price"], df.index[-1].date(),
                            quote, market_open)
     tech = dict(tech, price=priced["entry"])
-    fund = fundamentals(ticker)
+    if fund is None:
+        fund = fundamentals(ticker)
     fac = factors(df)
     reports = {
         "fundamentals": fundamentals_analyst(fund),

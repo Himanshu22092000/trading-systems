@@ -1,5 +1,5 @@
 """Free data layer: Yahoo chart API direct (yfinance times out on .NS), disk cache."""
-import os, time, random, json, urllib.request
+import os, time, random, json, urllib.request, urllib.parse
 import pandas as pd
 
 CACHE = os.path.join(os.path.dirname(__file__), "..", "data", "cache")
@@ -11,7 +11,7 @@ def _get(url):
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.load(r)
 
-def ohlcv(ticker: str, range_="1y", max_age_h=12) -> pd.DataFrame:
+def ohlcv(ticker: str, range_="1y", max_age_h=12, pace=True) -> pd.DataFrame:
     # Cache is range-aware: a cached 1y file must never silently serve a
     # 5y backtest request (bug found 25 Dec 2026). Default 1y keeps the
     # original filename so digest scans reuse their cache.
@@ -19,8 +19,9 @@ def ohlcv(ticker: str, range_="1y", max_age_h=12) -> pd.DataFrame:
     path = os.path.join(CACHE, f"{ticker.replace('.','_')}{suffix}.csv")
     if os.path.exists(path) and time.time() - os.path.getmtime(path) < max_age_h*3600:
         return pd.read_csv(path, index_col=0, parse_dates=True)
-    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
-           f"?range={range_}&interval=1d")
+    # quote(): NSE symbols like M&M.NS / ARE&M.NS break unquoted URLs
+    url = ("https://query1.finance.yahoo.com/v8/finance/chart/"
+           f"{urllib.parse.quote(ticker, safe='^.-')}?range={range_}&interval=1d")
     res = _get(url)["chart"]["result"][0]
     q = res["indicators"]["quote"][0]
     df = pd.DataFrame({"Open": q["open"], "High": q["high"], "Low": q["low"],
@@ -28,10 +29,11 @@ def ohlcv(ticker: str, range_="1y", max_age_h=12) -> pd.DataFrame:
                       index=pd.to_datetime(res["timestamp"], unit="s")).dropna()
     if df.empty: raise ValueError(f"no data for {ticker}")
     df.to_csv(path)
-    time.sleep(1.0 + random.uniform(0, 0.5))
+    if pace:
+        time.sleep(1.0 + random.uniform(0, 0.5))
     return df
 
-def fundamentals(ticker: str, max_age_h=24) -> dict:
+def fundamentals(ticker: str, max_age_h=24, pace=True) -> dict:
     path = os.path.join(CACHE, f"{ticker.replace('.','_')}_info.json")
     if os.path.exists(path) and time.time() - os.path.getmtime(path) < max_age_h*3600:
         return json.load(open(path))
@@ -42,8 +44,38 @@ def fundamentals(ticker: str, max_age_h=24) -> dict:
              "revenueGrowth","earningsGrowth","operatingCashflow","freeCashflow",
              "marketCap","sector","shortName"]}
     json.dump(keep, open(path, "w"))
-    time.sleep(1.0)
+    if pace:
+        time.sleep(1.0)
     return keep
+
+
+# ---- parallel batch fetch (500-stock universes, 25 Dec 2026) -------------
+# Sequential 1-1.5s pacing made 500 tickers a 10+ minute cold scan.
+# Bounded concurrency is the pacing instead: 10 workers measured
+# ~60 tickers / 5.7s cold (25 Dec), so ~500 in under a minute, while
+# staying polite to Yahoo's free endpoint. Failures map to the
+# exception string so dead tickers never kill a scan.
+def fetch_many(tickers, range_="1y", workers=10, max_age_h=12) -> dict:
+    """{ticker: DataFrame or Exception} for daily bars."""
+    from concurrent.futures import ThreadPoolExecutor
+    def one(tk):
+        try:
+            return tk, ohlcv(tk, range_=range_, max_age_h=max_age_h, pace=False)
+        except Exception as e:
+            return tk, e
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        return dict(ex.map(one, tickers))
+
+def fundamentals_many(tickers, workers=5, max_age_h=24) -> dict:
+    """{ticker: dict or Exception}; only ever call for a shortlist."""
+    from concurrent.futures import ThreadPoolExecutor
+    def one(tk):
+        try:
+            return tk, fundamentals(tk, max_age_h=max_age_h, pace=False)
+        except Exception as e:
+            return tk, e
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        return dict(ex.map(one, tickers))
 
 
 # ---- point-in-time fundamentals (SEC EDGAR, free, no key) ------------------

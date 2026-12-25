@@ -1,29 +1,111 @@
-"""Universe screener: runs the agent pipeline per ticker, then adds the
-cross-sectional composite factor rank (Qlib-style) across the universe.
-Output dict shape is backward-compatible with the original digest CLI."""
+"""Universe screener, two-stage for 500-stock universes (25 Dec 2026).
+
+Stage 1 (all ~500): parallel daily-bar fetch (bounded concurrency,
+12h disk cache), technicals + factors, liquidity/price prefilter,
+pre-score = technical analyst score. Cheap, no fundamentals.
+Stage 2 (shortlist, default top 100 eligible): fundamentals fetched
+in parallel ONLY for the shortlist, live quotes in parallel when the
+market is open, full agent pipeline per name.
+Cross-sectional composite factor rank spans the whole universe
+(time-series factors for all; fundamental factors where fetched).
+Non-shortlisted names return a lightweight row (pre_score, stage)
+instead of a full signal — the digest prints the shortlist.
+Output dict shape for shortlisted names is unchanged.
+"""
+import time
 from .factors import composite_rank, fundamental_factors, factors as ts_factors
-from .data import ohlcv, fundamentals
+from .data import fetch_many, fundamentals_many
+
+SHORTLIST_N = 100
+# Same floors as engine veto: names below them can never BUY, so they
+# never earn a fundamentals fetch.
+MIN_ADTV = {"IN": 5e7, "US": 5e6}
+MIN_PRICE = {"IN": 20, "US": 5}
 
 def analyse(ticker: str, market: str, **kw) -> dict:
     from agents.pipeline import run_pipeline
-    return run_pipeline(ticker, market)
+    return run_pipeline(ticker, market, **kw)
 
-def scan(universe: list, market: str) -> list:
-    results, factor_table = [], {}
+def scan(universe: list, market: str, shortlist_n: int = SHORTLIST_N,
+         workers: int = 10, stats: dict = None) -> list:
+    from agents.analysts import technical_analyst
+    from core.indicators import technicals
+    from core.calendar import is_market_open
+    t0 = time.time()
+    frames = fetch_many(universe, workers=workers)
+    t_fetch = time.time() - t0
+
+    stage1, factor_table, errors = {}, {}, []
     for tk in universe:
+        df = frames.get(tk)
+        if isinstance(df, Exception) or df is None:
+            errors.append({"ticker": tk, "error": str(df)[:120]})
+            continue
         try:
-            r = analyse(tk, market)
-            results.append(r)
-            merged = dict(ts_factors(ohlcv(tk)))
-            merged.update(fundamental_factors(fundamentals(tk)))
-            factor_table[tk] = merged
+            tech, fac = technicals(df), ts_factors(df)
+            pre = technical_analyst(tech, fac)["score"]
+            eligible = (tech["adtv"] >= MIN_ADTV[market]
+                        and tech["price"] >= MIN_PRICE[market]
+                        and len(df) >= 60)
+            stage1[tk] = {"df": df, "tech": tech, "fac": fac,
+                          "pre_score": pre, "eligible": eligible}
+            factor_table[tk] = dict(fac)
         except Exception as e:
-            results.append({"ticker": tk, "error": str(e)})
+            errors.append({"ticker": tk, "error": str(e)[:120]})
+
+    ranked = sorted((tk for tk in stage1 if stage1[tk]["eligible"]),
+                    key=lambda tk: -stage1[tk]["pre_score"])
+    shortlist = ranked[:shortlist_n] if len(universe) > shortlist_n else \
+        [tk for tk in universe if tk in stage1]
+    # small universes (CORE 20): full pipeline for every name, as before
+
+    t1 = time.time()
+    funds = fundamentals_many(shortlist, workers=5)
+    market_open = is_market_open(market)
+    quotes = {}
+    if market_open:
+        from core.live import live_quotes
+        quotes = live_quotes(shortlist, workers=workers)
+
+    results = []
+    for tk in shortlist:
+        fund = funds.get(tk)
+        if isinstance(fund, Exception) or fund is None:
+            fund = {}
+        factor_table[tk].update(fundamental_factors(fund))
+        try:
+            r = analyse(tk, market, df=stage1[tk]["df"], fund=fund,
+                        quote=quotes.get(tk), market_open=market_open)
+            r["pre_score"] = stage1[tk]["pre_score"]
+            r["stage"] = "shortlist"
+            results.append(r)
+        except Exception as e:
+            errors.append({"ticker": tk, "error": str(e)[:120]})
+
     if len(factor_table) >= 3:
         ranks = composite_rank(factor_table)
         for r in results:
             if r["ticker"] in ranks:
                 r["composite_rank"] = ranks[r["ticker"]]
-    ok = [r for r in results if "confidence" in r]
-    err = [r for r in results if "error" in r]
-    return sorted(ok, key=lambda r: -r["confidence"]) + err
+    else:
+        ranks = {}
+
+    light = [{"ticker": tk, "stage": "screened_out",
+              "pre_score": stage1[tk]["pre_score"],
+              "eligible": stage1[tk]["eligible"],
+              "price": round(stage1[tk]["tech"]["price"], 2),
+              "composite_rank": ranks.get(tk)}
+             for tk in stage1 if tk not in shortlist]
+    light.sort(key=lambda r: -r["pre_score"])
+
+    if stats is not None:
+        stats.update({
+            "universe": len(universe), "fetched": len(stage1),
+            "errors": len(errors), "eligible": len(ranked),
+            "shortlist": len(shortlist), "market_open": market_open,
+            "fetch_secs": round(t_fetch, 1),
+            "stage2_secs": round(time.time() - t1, 1),
+            "total_secs": round(time.time() - t0, 1),
+        })
+    ok = sorted(results, key=lambda r: -r["confidence"])
+    return ok + light + errors
