@@ -12,7 +12,7 @@ No disk cache: quotes live in a 60-second in-memory cache only, so a
 digest run never silently reuses a stale price. Sequential fetching
 with pacing keeps us polite to Yahoo's free endpoint.
 """
-import json, time, urllib.request, urllib.parse, datetime
+import json, math, time, urllib.request, urllib.parse, datetime
 
 FRESH_SECONDS = 20 * 60      # accommodates ~15min NSE delay + slack
 CACHE_SECONDS = 60
@@ -25,21 +25,33 @@ def _fetch_json(url, timeout=10):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 
+def _valid_price(price):
+    try:
+        price = float(price)
+    except (TypeError, ValueError):
+        return None
+    return price if math.isfinite(price) and price > 0 else None
+
 def _parse(ticker, payload, now_epoch):
     result = payload["chart"]["result"][0]
     meta = result["meta"]
     price = meta.get("regularMarketPrice")
     ts = meta.get("regularMarketTime")
+    price = _valid_price(price)
     if price is None or ts is None:
         # fall back to last 1-minute bar
         stamps = result.get("timestamp") or []
         closes = (result.get("indicators", {}).get("quote", [{}])[0]
                   .get("close") or [])
-        pairs = [(t, c) for t, c in zip(stamps, closes) if c is not None]
+        pairs = [(t, _valid_price(c)) for t, c in zip(stamps, closes)]
+        pairs = [(t, c) for t, c in pairs if c is not None]
         if not pairs:
             raise ValueError(f"no quote data for {ticker}")
         ts, price = pairs[-1]
     age = max(0, int(now_epoch - ts))
+    # A timestamp far in the future is a bad feed/clock, not a fresh quote:
+    # clamping its age to 0 would silently label it real-time.
+    plausible = ts - now_epoch <= 120
     return {
         "ticker": ticker,
         "price": float(price),
@@ -48,7 +60,7 @@ def _parse(ticker, payload, now_epoch):
         "market_epoch": int(ts),
         "age_seconds": age,
         "source": "yahoo_1m",
-        "is_fresh": age < FRESH_SECONDS,
+        "is_fresh": plausible and age < FRESH_SECONDS,
         "exchange_tz": meta.get("exchangeTimezoneName"),
     }
 
@@ -62,7 +74,8 @@ def live_quote(ticker, now=None, use_cache=True):
         if now_epoch - fetched_at < CACHE_SECONDS:
             q = dict(quote)
             q["age_seconds"] = max(0, int(now_epoch - q["market_epoch"]))
-            q["is_fresh"] = q["age_seconds"] < FRESH_SECONDS
+            q["is_fresh"] = (q["market_epoch"] - now_epoch <= 120
+                             and q["age_seconds"] < FRESH_SECONDS)
             return q
     url = ("https://query1.finance.yahoo.com/v8/finance/chart/"
            f"{urllib.parse.quote(ticker, safe='^.-')}"
@@ -103,7 +116,8 @@ def resolve_entry(market, daily_price, daily_date, quote, market_open):
     Market open but quote stale/missing = one stale feed (confidence
     penalty): we expected live data and did not get it. Market closed =
     daily close is the correct price, no penalty, labelled by date."""
-    if market_open and quote and quote.get("is_fresh"):
+    if (market_open and quote and quote.get("is_fresh")
+            and _valid_price(quote.get("price")) is not None):
         return {
             "entry": round(quote["price"], 2),
             "price_source": "yahoo_1m",

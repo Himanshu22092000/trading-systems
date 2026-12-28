@@ -5,7 +5,7 @@ sys.path.insert(0, ".")
 import pandas as pd, numpy as np
 
 from core.risk import (position_size, exposure_check, drawdown_state,
-                       correlation, kelly_fraction)
+                       correlation, kelly_fraction, daily_risk_budget)
 from core.metrics import trade_metrics, equity_metrics
 from core.factors import zscores, rank_scores, composite_rank, information_coefficient
 from core.calendar import is_trading_day, next_trading_day, market_status
@@ -24,6 +24,15 @@ assert not position_size(10_000, 100, 100).allowed
 held = [{"ticker": "A", "sector": "Tech", "value": 2000}]
 assert "sector_cap" in exposure_check(held, 10_000, 1000, "Tech")
 assert exposure_check(held, 10_000, 500, "Energy") == []
+# risk clamps fail closed on invalid inputs (NaN used to crash position_size;
+# zero/NaN capital used to skip exposure/daily caps and allow the entry)
+assert not position_size(100_000, 100, 0).allowed
+assert not position_size(100_000, 100, -10).allowed
+assert not position_size(float("nan"), 100, 90).allowed
+assert not position_size(100_000, float("inf"), 90).allowed
+assert exposure_check([], 0, 50_000, "Tech") == ["invalid_capital_or_value"]
+assert exposure_check([], float("nan"), 50_000, "Tech")
+assert daily_risk_budget([], 0, 50_000) == ["invalid_capital_or_value"]
 # drawdown halt
 assert drawdown_state([100, 120, 100])["halted"] is True
 assert drawdown_state([100, 110, 108])["halted"] is False

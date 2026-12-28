@@ -16,10 +16,21 @@ class RiskDecision:
     risk_amount: float = 0.0
     reasons: list = field(default_factory=list)
 
+def _finite(value):
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
 def position_size(capital, entry, stop_loss, risk_pct=1.0, max_position_pct=15.0):
     """Quantity so that (entry-stop)*qty == risk_pct% of capital, capped by
     max_position_pct% of capital in notional. Whole shares only."""
-    if capital <= 0 or entry <= 0 or stop_loss >= entry:
+    # Fail closed: NaN comparisons are all False, so a NaN capital used to
+    # crash int() and a zero/negative stop was silently accepted as valid.
+    if not all(_finite(v) for v in (capital, entry, stop_loss,
+                                     risk_pct, max_position_pct)) \
+            or capital <= 0 or entry <= 0 or stop_loss <= 0 \
+            or stop_loss >= entry or risk_pct <= 0 or max_position_pct <= 0:
         return RiskDecision(False, reasons=["invalid_entry_or_stop"])
     risk_budget = capital * risk_pct / 100.0
     per_share_risk = entry - stop_loss
@@ -34,13 +45,18 @@ def position_size(capital, entry, stop_loss, risk_pct=1.0, max_position_pct=15.0
 def exposure_check(positions, capital, new_value, sector, max_gross_pct=90.0,
                    max_sector_pct=25.0, max_positions=10):
     """positions: list of dicts {ticker, sector, value}. Returns reasons []."""
+    # Fail closed: invalid capital/new_value used to skip every cap check
+    # and return no reasons, i.e. silently allow the entry.
+    if not _finite(capital) or capital <= 0 \
+            or not _finite(new_value) or new_value < 0:
+        return ["invalid_capital_or_value"]
     reasons = []
     gross = sum(p["value"] for p in positions) + new_value
-    if capital > 0 and gross / capital * 100 > max_gross_pct:
+    if gross / capital * 100 > max_gross_pct:
         reasons.append("gross_exposure_cap")
     sector_value = sum(p["value"] for p in positions
                        if p.get("sector") == sector) + new_value
-    if capital > 0 and sector and sector_value / capital * 100 > max_sector_pct:
+    if sector and sector_value / capital * 100 > max_sector_pct:
         reasons.append("sector_cap")
     if len(positions) >= max_positions:
         reasons.append("max_positions")
@@ -99,7 +115,10 @@ def daily_risk_budget(opened_today, capital, new_risk_amount,
     reasons = []
     if len(opened_today) >= max_new_positions:
         reasons.append("max_new_positions_per_day")
-    if capital > 0 and (sum(opened_today) + new_risk_amount) \
+    if not _finite(capital) or capital <= 0 \
+            or not _finite(new_risk_amount) or new_risk_amount < 0:
+        reasons.append("invalid_capital_or_value")
+    elif (sum(opened_today) + new_risk_amount) \
             / capital * 100 > max_daily_risk_pct:
         reasons.append("daily_risk_budget")
     return reasons

@@ -38,6 +38,25 @@ live._fetch_json = lambda url, timeout=10: payload(
 q3 = live_quote("RELIANCE.NS", now=NOW)
 assert not q3["is_fresh"] and q3["age_seconds"] == 4 * 86400, q3
 
+# future-dated quote (bad feed/clock) is never fresh, despite age clamping
+live._cache.clear()
+live._fetch_json = lambda url, timeout=10: payload(1500.5, int(EPOCH + 3600))
+q_future = live_quote("RELIANCE.NS", now=NOW)
+assert not q_future["is_fresh"], q_future
+assert resolve_entry("IN", 1490.0, "2026-12-24", q_future, True)["stale_feeds"] == 1
+
+# non-positive / non-finite prices are bad data, never a fresh entry
+for bad in (0, -1, float("inf"), float("nan")):
+    live._cache.clear()
+    live._fetch_json = lambda url, timeout=10, bad=bad: payload(bad, int(EPOCH))
+    try:
+        live_quote("BAD", now=NOW)
+        raise AssertionError(f"bad price accepted: {bad}")
+    except ValueError:
+        pass
+bad_q = dict(q, price=0)
+assert resolve_entry("IN", 1490.0, "2026-12-24", bad_q, True)["stale_feeds"] == 1
+
 # missing meta falls back to last 1m bar
 live._cache.clear()
 live._fetch_json = lambda url, timeout=10: {"chart": {"result": [{
