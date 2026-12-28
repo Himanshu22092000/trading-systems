@@ -5,7 +5,11 @@ def ema(s, n): return s.ewm(span=n, adjust=False).mean()
 def rsi(close, n=14):
     d = close.diff(); up = d.clip(lower=0).ewm(alpha=1/n, adjust=False).mean()
     dn = (-d.clip(upper=0)).ewm(alpha=1/n, adjust=False).mean()
-    return 100 - 100/(1 + up/dn.replace(0, np.nan))
+    out = 100 - 100/(1 + up/dn.replace(0, np.nan))
+    # dn==0: all-up series is RSI 100, flat series is neutral 50 (was NaN,
+    # which silently neutralised technical_score/factors on strong trends)
+    out = out.mask((dn == 0) & (up > 0), 100.0)
+    return out.mask((dn == 0) & (up == 0), 50.0)
 def atr(df, n=14):
     tr = pd.concat([df.High-df.Low, (df.High-df.Close.shift()).abs(),
                     (df.Low-df.Close.shift()).abs()], axis=1).max(axis=1)
