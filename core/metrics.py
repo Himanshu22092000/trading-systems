@@ -3,7 +3,12 @@ All functions take plain lists of trade return % or equity values."""
 import math
 
 def trade_metrics(trades: list) -> dict:
-    rets = [t["return_pct"] for t in trades]
+    # Non-finite return_pct is a corrupt record, not a trade: NaN would
+    # poison every aggregate and count as a loss (NaN <= 0 is False, so
+    # it fell in neither bucket yet inflated the denominator).
+    rets = [t["return_pct"] for t in trades
+            if isinstance(t.get("return_pct"), (int, float))
+            and math.isfinite(t["return_pct"])]
     if not rets:
         return {"trades": 0, "win_rate": None, "total_return_pct": 0.0,
                 "avg_return_pct": None, "avg_win_pct": None,
@@ -25,7 +30,16 @@ def trade_metrics(trades: list) -> dict:
 
 def equity_metrics(equity: list, periods_per_year: int = 252) -> dict:
     """Sharpe / Sortino / max drawdown / CAGR from an equity curve."""
-    if len(equity) < 3 or equity[0] <= 0:
+    # Fail closed on corrupt curves: a NaN point gave sharpe=NaN and
+    # max_drawdown=0 (hiding risk), a zero point crashed with
+    # ZeroDivisionError, a negative end made CAGR complex. Equity
+    # at/below zero is ruin — ratios are undefined, report None.
+    if (len(equity) < 3
+            or not (isinstance(periods_per_year, (int, float))
+                    and math.isfinite(periods_per_year)
+                    and periods_per_year > 0)
+            or any(not isinstance(e, (int, float))
+                   or not math.isfinite(e) or e <= 0 for e in equity)):
         return {"sharpe": None, "sortino": None, "max_drawdown_pct": None,
                 "total_return_pct": None}
     rets = [equity[i]/equity[i-1]-1 for i in range(1, len(equity))]

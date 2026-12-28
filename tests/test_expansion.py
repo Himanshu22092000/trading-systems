@@ -43,6 +43,16 @@ m = trade_metrics([{"return_pct": 10}, {"return_pct": -5}, {"return_pct": 20}])
 assert m["win_rate"] == 66.7 and m["profit_factor"] == 6.0, m
 e = equity_metrics([100, 110, 99, 120, 130])
 assert e["max_drawdown_pct"] == 10.0 and e["sharpe"] is not None, e
+# corrupt equity curves fail closed (None), never NaN sharpe / 0 drawdown / crash
+for bad in ([100, float("nan"), 110, 120], [100, 0, 110, 120],
+            [100, 110, 90, -10], [100, float("inf"), 110, 120]):
+    eb = equity_metrics(bad)
+    assert eb["sharpe"] is None and eb["max_drawdown_pct"] is None, (bad, eb)
+assert equity_metrics([100, 110, 120], periods_per_year=0)["sharpe"] is None
+# non-finite trade returns are corrupt records, excluded not counted
+mt = trade_metrics([{"return_pct": 10}, {"return_pct": float("nan")},
+                    {"return_pct": -5}])
+assert mt["trades"] == 2 and mt["win_rate"] == 50.0, mt
 # cross-sectional factors
 z = zscores({"a": 1, "b": 2, "c": 3, "d": None})
 assert z["c"] > z["a"] and z["d"] == 0.0
