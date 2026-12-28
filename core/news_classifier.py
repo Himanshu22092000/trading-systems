@@ -32,12 +32,24 @@ EVENTS = {
     "regulatory_hit": (["ban", "penalty", "fine", "show cause", "rejected"], -1.5),
 }
 
+_NEGATORS = {"no", "not", "never", "without", "denies", "denied", "deny"}
+
+def _negated(h: str, start: int) -> bool:
+    # Negator within the 3 words before a match ("no default risk",
+    # "denies fraud", "rules out bankruptcy") cancels that occurrence.
+    clause = re.split(r"[,;]|\bbut\b", h[:start])[-1]
+    words = re.findall(r"[a-z']+", clause)[-3:]
+    return bool(_NEGATORS & set(words)) or words[-2:] == ["rules", "out"]
+
 def classify(headline: str) -> dict:
     h = headline.lower()
     hits = []
     for event, (phrases, weight) in EVENTS.items():
-        # word-boundary match: "report" must not trigger "probe"
-        if any(re.search(rf"\b{re.escape(p)}\b", h) for p in phrases):
+        # word-boundary match: "report" must not trigger "probe";
+        # a negated occurrence ("no default") must not trigger either
+        if any(not _negated(h, m.start())
+               for p in phrases
+               for m in re.finditer(rf"\b{re.escape(p)}\b", h)):
             hits.append({"event": event, "weight": weight})
     score = sum(x["weight"] for x in hits)
     return {"headline": headline, "events": hits, "impact": score,

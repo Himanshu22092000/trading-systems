@@ -10,7 +10,10 @@ def events(h):
 # word-boundary: substrings must not trigger events
 assert events("Company files quarterly report") == set()
 assert events("Finance ministry reviews missile programme") == set()
-assert events("Promoter pledges shares, no default risk") == {"default_risk"}  # known: negation not handled
+assert events("Promoter pledges shares, no default risk") == set()
+assert events("Firm denies fraud, rules out bankruptcy") == set()
+assert events("No dividend, but record profit") == {"earnings_beat"}
+assert "default_risk" in events("No relief as firm faces default")  # negator too far
 
 # real hits still classify, with polarity
 assert "fraud_probe" in events("SEBI probe into fraud at firm")
