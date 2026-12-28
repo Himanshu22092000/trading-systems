@@ -22,8 +22,12 @@ EVENTS = {
     "default_risk": (["default", "insolvency", "bankruptcy", "debt restructuring"], -3),
     "expansion": (["expansion", "new plant", "capacity addition", "acquisition",
                    "acquires"], +1),
+    "takeover": (["takeover", "take over", "acquire stake", "acquires stake",
+                  "buy stake", "strategic stake", "open offer",
+                  "majority stake", "controlling stake"], +2.5),
     "buyback_dividend": (["buyback", "dividend", "bonus shares"], +1),
-    "stake_sale": (["stake sale", "promoter sells", "ofs", "block deal"], -0.5),
+    "stake_sale": (["stake sale", "promoter sells", "ofs"], -0.5),
+    "block_deal": (["block deal", "bulk deal"], +0.5),
     "regulatory_win": (["approval", "approved", "licence", "license granted"], +1),
     "regulatory_hit": (["ban", "penalty", "fine", "show cause", "rejected"], -1.5),
 }
@@ -32,7 +36,8 @@ def classify(headline: str) -> dict:
     h = headline.lower()
     hits = []
     for event, (phrases, weight) in EVENTS.items():
-        if any(p in h for p in phrases):
+        # word-boundary match: "report" must not trigger "probe"
+        if any(re.search(rf"\b{re.escape(p)}\b", h) for p in phrases):
             hits.append({"event": event, "weight": weight})
     score = sum(x["weight"] for x in hits)
     return {"headline": headline, "events": hits, "impact": score,
