@@ -3,7 +3,8 @@ Run: .venv/bin/python tests/test_indicators.py"""
 import sys
 sys.path.insert(0, ".")
 import pandas as pd
-from core.indicators import rsi, technical_score
+from core.indicators import rsi, technical_score, volume_z
+from core.factors import factors
 
 # degenerate series must not be NaN
 assert rsi(pd.Series([100.0] * 20)).iloc[-1] == 50.0          # flat = neutral
@@ -20,5 +21,19 @@ assert 0 < v < 100, v
 base = {"price": 110, "ema20": 105, "ema50": 100, "ema200": 90,
         "macd_hist": 1.0, "volume_z": 0.0}
 assert technical_score({**base, "rsi": 100.0}) < technical_score({**base, "rsi": 55.0})
+
+# volume_z: undefined cases are 0.0, not NaN (single bar / constant / NaN vol)
+import numpy as np
+assert volume_z(pd.Series([1000.0])) == 0.0
+assert volume_z(pd.Series([1000.0] * 20)) == 0.0
+assert volume_z(pd.Series([1000.0] * 19 + [np.nan])) == 0.0
+normal = pd.Series([1000.0] * 19 + [3000.0])
+assert volume_z(normal) > 1  # real spike still registers
+
+# factors() inherits the guard
+df = pd.DataFrame({"Open": [100.0] * 20, "High": [101.0] * 20,
+                   "Low": [99.0] * 20, "Close": [100.0] * 20,
+                   "Volume": [1000.0] * 20})
+assert factors(df)["volume_z_20d"] == 0.0
 
 print("test_indicators OK")

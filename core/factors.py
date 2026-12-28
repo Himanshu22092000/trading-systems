@@ -7,7 +7,7 @@
    IC so we measure which factors actually predict forward returns.
 """
 import pandas as pd, numpy as np
-from .indicators import ema, rsi
+from .indicators import ema, rsi, volume_z
 
 def factors(df: pd.DataFrame) -> dict:
     c, v = df.Close, df.Volume
@@ -23,7 +23,7 @@ def factors(df: pd.DataFrame) -> dict:
         "downside_vol_60d": float(downside*np.sqrt(252)) if downside == downside else 0.0,
         "max_drawdown_120d": float((c.tail(120)/c.tail(120).cummax()-1).min()),
         "volume_trend": float(v.tail(5).mean()/v.tail(60).mean()) if v.tail(60).mean() else 1.0,
-        "volume_z_20d": float((v.iloc[-1]-v.tail(20).mean())/(v.tail(20).std() or 1)),
+        "volume_z_20d": volume_z(v),
         "distance_52w_high": float(c.iloc[-1]/c.tail(252).max()-1),
         "distance_52w_low": float(c.iloc[-1]/c.tail(252).min()-1),
         "rsi_14": float(rsi(c).iloc[-1]),

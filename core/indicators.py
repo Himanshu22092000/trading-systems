@@ -10,6 +10,17 @@ def rsi(close, n=14):
     # which silently neutralised technical_score/factors on strong trends)
     out = out.mask((dn == 0) & (up > 0), 100.0)
     return out.mask((dn == 0) & (up == 0), 50.0)
+def volume_z(volume, n=20) -> float:
+    """Volume z-score; 0.0 when undefined (single bar, constant or NaN
+    volume). The old `(std or 1)` guard missed NaN std (NaN is truthy),
+    leaking NaN into technical_score/factor_score; backtest already
+    fillna(0.0)s this, so live now matches."""
+    tail = volume.tail(n)
+    std, mean, last = tail.std(), tail.mean(), volume.iloc[-1]
+    if not (np.isfinite(std) and np.isfinite(mean) and np.isfinite(last)) or std == 0:
+        return 0.0
+    return float((last - mean) / std)
+
 def atr(df, n=14):
     tr = pd.concat([df.High-df.Low, (df.High-df.Close.shift()).abs(),
                     (df.Low-df.Close.shift()).abs()], axis=1).max(axis=1)
@@ -18,7 +29,7 @@ def atr(df, n=14):
 def technicals(df: pd.DataFrame) -> dict:
     c = df.Close
     macd = ema(c,12)-ema(c,26); sig = ema(macd,9)
-    vol_z = (df.Volume.iloc[-1]-df.Volume.tail(20).mean())/ (df.Volume.tail(20).std() or 1)
+    vol_z = volume_z(df.Volume)
     return {"price": float(c.iloc[-1]), "ema20": float(ema(c,20).iloc[-1]),
             "ema50": float(ema(c,50).iloc[-1]), "ema200": float(ema(c,200).iloc[-1]),
             "rsi": float(rsi(c).iloc[-1]), "macd_hist": float((macd-sig).iloc[-1]),
