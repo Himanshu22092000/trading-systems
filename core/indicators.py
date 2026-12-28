@@ -51,8 +51,15 @@ def technical_score(t: dict) -> float:
 
 def fundamental_score(f: dict) -> tuple:
     s, flags = 50, []
-    roe, de, pm = f.get("returnOnEquity"), f.get("debtToEquity"), f.get("profitMargins")
-    rg, pe, fcf = f.get("revenueGrowth"), f.get("trailingPE"), f.get("freeCashflow")
+    def fin(v):
+        # Non-finite (NaN/inf from yfinance) is missing data, not a signal:
+        # NaN ROE used to score -10 and inf ROE +15 vs 0 when absent.
+        try:
+            return v if v is not None and np.isfinite(float(v)) else None
+        except (TypeError, ValueError):
+            return None
+    roe, de, pm = fin(f.get("returnOnEquity")), fin(f.get("debtToEquity")), fin(f.get("profitMargins"))
+    rg, pe, fcf = fin(f.get("revenueGrowth")), fin(f.get("trailingPE")), fin(f.get("freeCashflow"))
     sector = (f.get("sector") or "").lower()
     is_fin = any(k in sector for k in ("financial", "bank"))
     if roe is not None: s += 15 if roe > 0.15 else (5 if roe > 0.08 else -10)

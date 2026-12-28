@@ -3,7 +3,7 @@ Run: .venv/bin/python tests/test_indicators.py"""
 import sys
 sys.path.insert(0, ".")
 import pandas as pd
-from core.indicators import rsi, technical_score, volume_z
+from core.indicators import fundamental_score, rsi, technical_score, volume_z
 from core.factors import factors
 
 # degenerate series must not be NaN
@@ -35,5 +35,11 @@ df = pd.DataFrame({"Open": [100.0] * 20, "High": [101.0] * 20,
                    "Low": [99.0] * 20, "Close": [100.0] * 20,
                    "Volume": [1000.0] * 20})
 assert factors(df)["volume_z_20d"] == 0.0
+
+# fundamental_score: non-finite values are missing, not good/bad signals
+assert fundamental_score({"returnOnEquity": float("nan")}) == fundamental_score({})
+assert fundamental_score({"returnOnEquity": float("inf")}) == fundamental_score({})
+assert fundamental_score({"freeCashflow": float("-inf")}) == fundamental_score({})
+assert fundamental_score({"returnOnEquity": 0.20})[0] == 65  # real value still scores
 
 print("test_indicators OK")
