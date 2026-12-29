@@ -1,6 +1,7 @@
 """Composite score vs goal, in [-1, +1] (Hermes mechanism, adapted).
 +1 = goal fully met, -1 = failure territory. Components: return vs
 target, drawdown vs max, Sharpe vs min. Pure function, no network."""
+import math
 import os
 
 def load_goal(path=None):
@@ -20,18 +21,32 @@ def load_goal(path=None):
 def _clamp(x):
     return max(-1.0, min(1.0, x))
 
+def _finite(x):
+    """Float value, or None for missing/non-finite/non-numeric input.
+
+    Corrupt metrics must fail closed: _clamp(NaN) returned +1.0 (min/max
+    comparisons with NaN are False), so NaN return/drawdown/Sharpe scored
+    a perfect 1.0 and inf return read as "success".
+    """
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
 def composite_score(return_pct, max_dd_pct, sharpe, goal=None):
-    g = goal or load_goal()
-    r = _clamp(return_pct / g["target_return_pct"]) \
-        if g.get("target_return_pct") else 0.0
-    d = _clamp(1 - 2 * max_dd_pct / g["max_drawdown_pct"]) \
-        if g.get("max_drawdown_pct") else 0.0
-    s = _clamp(sharpe / g["min_sharpe"]) if g.get("min_sharpe") and sharpe is not None else 0.0
+    g = load_goal() if goal is None else goal
+    ret, dd, shp = _finite(return_pct), _finite(max_dd_pct), _finite(sharpe)
+    target = _finite(g.get("target_return_pct"))
+    max_dd = _finite(g.get("max_drawdown_pct"))
+    min_shp = _finite(g.get("min_sharpe"))
+    r = _clamp(ret / target) if ret is not None and target and target > 0 else 0.0
+    d = _clamp(1 - 2 * dd / max_dd) if dd is not None and max_dd and max_dd > 0 else 0.0
+    s = _clamp(shp / min_shp) if shp is not None and min_shp and min_shp > 0 else 0.0
     score = round((r + d + s) / 3, 3)
-    verdict = ("success" if return_pct >= g["target_return_pct"]
-               and max_dd_pct <= g["max_drawdown_pct"]
-               and (sharpe or 0) >= g["min_sharpe"]
-               else "failure" if max_dd_pct > g["max_drawdown_pct"]
+    verdict = ("success" if None not in (ret, dd, shp, target, max_dd, min_shp)
+               and ret >= target and dd <= max_dd and shp >= min_shp
+               else "failure" if dd is not None and max_dd and dd > max_dd
                else "in_progress")
     return {"score": score, "verdict": verdict,
             "components": {"return": round(r, 3), "drawdown": round(d, 3),

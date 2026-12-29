@@ -17,4 +17,16 @@ h = deterministic_hypothesis(
     {"closed": 30, "win_rate": 30, "avg_win_pct": 5, "avg_loss_pct": -3},
     cfg)
 assert h and h["variable"] == "entry_conf" and h["to"] == cfg["entry_conf"] + 5
+
+# corrupt metrics fail closed: NaN/inf must not score +1 or read as success
+nan, inf = float("nan"), float("inf")
+goal = {"target_return_pct": 3.0, "max_drawdown_pct": 8.0, "min_sharpe": 0.5}
+bad = composite_score(nan, nan, nan, goal)
+assert bad["score"] == 0.0 and bad["verdict"] == "in_progress", bad
+assert composite_score(inf, 0, 1, goal)["verdict"] != "success"
+assert composite_score(10, nan, 1, goal)["verdict"] != "success"
+assert composite_score(10, 4, None, goal)["verdict"] != "success"
+# missing/invalid goal keys: no KeyError, never success
+assert composite_score(10, 4, 1, {})["verdict"] == "in_progress"
+assert composite_score(10, 4, 1, {"target_return_pct": nan})["score"] == 0.0
 print("test_reflection OK")
