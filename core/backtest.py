@@ -388,6 +388,7 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
     cash, positions, curve, exposure = 100.0, [], [], []
     pending = sorted(trades, key=lambda t: t["entry_day"])
     skipped = 0
+    taken = []  # Phase 4: trades actually opened after caps
     peak = 100.0
     for day in days:
         ds = str(day.date())
@@ -435,6 +436,7 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
             cash -= notional
             opened_today += 1
             positions.append({**tr, "notional": notional})
+            taken.append(tr)
         mtm = cash + sum(
             pos["notional"] * float(closes[pos["ticker"]].asof(day))
             / pos["entry"] for pos in positions
@@ -445,6 +447,7 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
     return {"curve": curve, "metrics": equity_metrics(curve),
             "avg_exposure_pct": round(float(np.mean(exposure)), 1) if exposure else None,
             "skipped_concurrency_cap": skipped,
+            "taken_trades": taken,
             "position_pct": position_pct, "max_positions": max_positions}
 
 _EQUITY_KW = ("position_pct", "max_positions", "sizing_mode", "risk_pct",
