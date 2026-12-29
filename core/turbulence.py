@@ -29,6 +29,11 @@ def turbulence_gate(returns: np.ndarray, threshold=None) -> dict:
     if returns.ndim != 2 or len(returns) < 120:
         return {"turbulence": 0.0, "threshold": None, "blocked": False,
                 "note": "insufficient history"}
+    if not np.isfinite(returns).all():
+        # Corrupt feed: NaN turbulence compares False vs threshold, which
+        # would fail OPEN exactly when data cannot be trusted.
+        return {"turbulence": None, "threshold": None, "blocked": True,
+                "note": "corrupt returns: gate fails closed"}
     hist_turb = [turbulence_index(returns[:i+1])
                  for i in range(80, len(returns) - 1, 5)]
     thr = threshold if threshold is not None else \
@@ -45,6 +50,8 @@ def dissimilarity_index(features_today, features_history) -> float:
     today = np.asarray(features_today, dtype=float)
     if hist.ndim != 2 or len(hist) < 30:
         return 0.0
+    if not (np.isfinite(hist).all() and np.isfinite(today).all()):
+        return float("inf")  # corrupt features = out-of-distribution
     mu, sd = hist.mean(axis=0), hist.std(axis=0)
     sd[sd == 0] = 1.0
     return round(float(np.mean(np.abs((today - mu) / sd))), 3)
@@ -54,6 +61,9 @@ def regime_gate(index_closes) -> dict:
     closes = np.asarray(index_closes, dtype=float)
     if len(closes) < 60:
         return {"regime": "unknown", "risk_on": True}
+    if not np.isfinite(closes[-200:]).all() or closes[-1] <= 0:
+        return {"regime": "unknown", "risk_on": False,
+                "note": "corrupt closes: gate fails closed"}
     ema50 = closes[-50:].mean()  # simple proxy, deterministic
     ema200 = closes[-200:].mean() if len(closes) >= 200 else ema50
     price = closes[-1]

@@ -50,3 +50,10 @@ ic = rank_ic_series({"d1": {t: i for i, t in enumerate("abcdefgh")}},
                     {"d1": {t: i for i, t in enumerate("abcdefgh")}})
 assert ic["rank_ic"] == 1.0
 print("gate tests pass")
+
+# corrupt data must fail closed, never open (NaN comparisons are False)
+_r = rng.normal(0, 0.01, (150, 5)); _r[-1, 0] = np.nan
+from core.turbulence import turbulence_gate
+assert turbulence_gate(_r)["blocked"] is True
+assert dissimilarity_index([np.nan, 0], rng.normal(0, 1, (100, 2))) == float("inf")
+assert regime_gate([100.0] * 100 + [np.nan])["risk_on"] is False
