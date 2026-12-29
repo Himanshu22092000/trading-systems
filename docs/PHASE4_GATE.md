@@ -77,3 +77,9 @@ Sharpe0.76 DD15.21 DSR0.491; US taken 134 PF1.63 +26.0% Sharpe0.44
 DD16.15 DSR0.180. Gate still FAIL. Finding: DD-halt permanent
 lockout after 2022 in US sim (flat equity never resets) — strategy
 change to fix, not done. Detail docs/PHASE_A_PARITY.md.
+
+## DD-halt permanent lockout fixed (30 Dec 2026)
+30-day cooling-off rebase in shared DrawdownHalt (paper+backtest);
+see docs/PHASE_A_PARITY.md. US taken 134->331 (1 rebase), Sharpe
+0.44->0.99, equity +26.0%->+105.5%, MaxDD 16.15%->17.51% (worse);
+IN unchanged (0 rebases). Gate still FAIL, not proven, not ready.

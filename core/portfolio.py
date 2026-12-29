@@ -241,9 +241,12 @@ def consider_signal(sig, sector=None, prices=None, returns_map=None):
     if day_start is not None and daily_loss_halt(
             day_start, equity, max_daily_loss_pct=RISK.max_daily_loss_pct):
         return reject("daily_loss_halt")
-    dd = drawdown_state([e for _, e in equity_curve(market, shadow=shadow)],
+    curve = equity_curve(market, shadow=shadow)
+    dd = drawdown_state([e for _, e in curve],
                         halt_pct=RISK.max_drawdown_halt_pct,
-                        reset_pct=RISK.drawdown_reset_pct)
+                        reset_pct=RISK.drawdown_reset_pct,
+                        dates=[ts for ts, _ in curve],
+                        rebase_after_days=RISK.drawdown_rebase_days)
     if dd["halted"]:
         return reject("drawdown_halt")
     from .models import idempotency_key

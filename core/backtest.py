@@ -401,9 +401,24 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
     pending = sorted(trades, key=lambda t: t["entry_day"])
     skipped = 0
     taken = []  # Phase 4: trades actually opened after caps
-    peak = 100.0
+    # DD halt: SAME state machine as paper (core.risk.DrawdownHalt),
+    # incl. cooling-off rebase -- flat equity after a halt can never
+    # recover to the reset line, so the old inline rule locked out
+    # entries permanently (US sim: no taken trades after 2022).
+    from .risk import DrawdownHalt
+    dd_trackers = []
+    if dd_halt_pct is not None:
+        dd_trackers.append(DrawdownHalt(
+            dd_halt_pct, _RISK.drawdown_reset_pct,
+            _RISK.drawdown_rebase_days))
+    if live_clamps:
+        dd_trackers.append(DrawdownHalt(
+            _RISK.max_drawdown_halt_pct, _RISK.drawdown_reset_pct,
+            _RISK.drawdown_rebase_days))
+    for t in dd_trackers:
+        t.update(100.0)  # starting capital is the initial peak
     # Live-clamp state (parity with core/portfolio.py consider_signal)
-    dd_halted = False; prev_equity = None
+    prev_equity = None
     closed_stops = []  # {ticker, closed_date} for cooldown/guard
     rets = {tk: df.Close.pct_change() for tk, df in frames.items()}
     for day in days:
@@ -423,15 +438,9 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
             / pos["entry"] for pos in positions
             if pos["ticker"] in closes
             and not pd.isna(closes[pos["ticker"]].asof(day)))
-        peak = max(peak, equity_now)
-        halted = (dd_halt_pct is not None and peak > 0
-                  and (peak - equity_now) / peak * 100 >= dd_halt_pct)
+        halted = any(t.update(equity_now, ds)["halted"]
+                     for t in dd_trackers)
         if live_clamps:
-            # DD halt with hysteresis reset (config RISK values)
-            dd_now = (peak - equity_now) / peak * 100 if peak > 0 else 0
-            if dd_now >= _RISK.max_drawdown_halt_pct: dd_halted = True
-            elif dd_now <= _RISK.drawdown_reset_pct: dd_halted = False
-            halted = halted or dd_halted
             # daily-loss halt vs previous day equity
             if prev_equity and prev_equity > 0 and \
                     (prev_equity - equity_now) / prev_equity * 100 \
@@ -518,6 +527,7 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
             "metrics": equity_metrics(curve),
             "avg_exposure_pct": round(float(np.mean(exposure)), 1) if exposure else None,
             "skipped_concurrency_cap": skipped,
+            "dd_halt_rebases": sum(t.rebases for t in dd_trackers),
             "taken_trades": taken,
             "position_pct": position_pct, "max_positions": max_positions}
 

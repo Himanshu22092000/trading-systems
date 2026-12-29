@@ -114,6 +114,7 @@ def evaluate_market(frames, index_df, market):
         "oos_trades_generated": len(oos),
         "oos_trades_taken": len(taken),
         "skipped_concurrency_cap": eq["skipped_concurrency_cap"],
+        "dd_halt_rebases": eq.get("dd_halt_rebases"),
         "avg_exposure_pct": eq["avg_exposure_pct"],
         "trade_metrics_taken": trade_metrics(taken),
         "trade_metrics_generated": trade_metrics(oos),

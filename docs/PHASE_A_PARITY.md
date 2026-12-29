@@ -69,3 +69,25 @@ Sector/turbulence clamps now in sim (plus prior live clamps):
 - Survivorship bias core-20, full-universe PIT backtest not run.
 
 Tests: all 21 test files pass incl. `tests/test_phase_a_parity.py`.
+
+## DD-halt lockout FIXED (30 Dec 2026 loop run, user-directed)
+Shared `core.risk.DrawdownHalt` state machine now used by paper
+(`core/portfolio.py`, `agents/portfolio_manager.py`) and backtest
+(`core/backtest.py`, both live-clamps and legacy `dd_halt_pct`):
+halt at >=15% DD, unhalt on recovery to <=5% OR after a 30-calendar-day
+cooling-off (`RISK.drawdown_rebase_days`), when the active peak
+rebases to current equity and the next halt needs a fresh 15% fall.
+All-time peak/DD still reported separately. Structural fix, not a
+tuned threshold (30d chosen a priori, no parameter scan).
+Regression: `tests/test_dd_halt_rebase.py` (flat-equity lockout,
+calendar vs observation counting, recovery hysteresis unchanged,
+second-episode re-halt, ablation `rebase_after_days=None` reproduces
+old lockout, tracker==curve-scan parity, backtest integration).
+Baseline rerun (same frozen rules): IN unchanged (334 taken, 0
+rebases, +61.8%, Sharpe 0.76, DD 15.21%) — control. US: 1 rebase,
+taken 134 -> 331, equity +26.0% -> +105.5%, Sharpe 0.44 -> 0.99,
+PF 1.63 -> 2.05, DSR40 0.180 -> 0.738, exposure 25.9% -> 53.5%,
+but MaxDD worse 16.15% -> 17.51%. Gate still FAIL (benchmark total
+return, DD >8%, 0 closed forward paper, 7 parity gaps). The US
+improvement mostly reflects trading again after 2022 instead of
+being locked out; it is not proof of edge. Paper only.

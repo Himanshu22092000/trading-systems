@@ -79,8 +79,14 @@ class RiskConfig:
     max_drawdown_halt_pct: float = 15.0    # halt new entries at/above this DD
     # Drawdown halt reset rule (hysteresis): once halted, entries stay
     # blocked until equity recovers to within this % of the prior peak.
-    # Prevents both permanent halt and flip-flopping at the 15% line.
+    # Prevents flip-flopping at the 15% line.
     drawdown_reset_pct: float = 5.0
+    # Cooling-off rebase: if a halt lasts this many calendar days
+    # without recovering to drawdown_reset_pct (flat equity after
+    # positions close can NEVER recover -> permanent lockout, found
+    # 30 Dec 2026), rebase the active peak to current equity and
+    # resume entries; next halt is a fresh 15% from the rebased peak.
+    drawdown_rebase_days: int = 30
     max_new_positions_per_day: int = 3
     max_daily_risk_pct: float = 2.0
     min_confidence_buy: int = 65

@@ -253,6 +253,7 @@
    "oos_trades_generated": 679,
    "oos_trades_taken": 334,
    "skipped_concurrency_cap": 345,
+   "dd_halt_rebases": 0,
    "avg_exposure_pct": 51.6,
    "trade_metrics_taken": {
     "trades": 334,
@@ -579,20 +580,21 @@
     }
    ],
    "oos_trades_generated": 640,
-   "oos_trades_taken": 134,
-   "skipped_concurrency_cap": 506,
-   "avg_exposure_pct": 25.9,
+   "oos_trades_taken": 331,
+   "skipped_concurrency_cap": 309,
+   "dd_halt_rebases": 1,
+   "avg_exposure_pct": 53.5,
    "trade_metrics_taken": {
-    "trades": 134,
-    "win_rate": 44.8,
-    "total_return_pct": 243.48,
-    "avg_return_pct": 1.82,
-    "avg_win_pct": 10.49,
-    "avg_loss_pct": -5.21,
-    "profit_factor": 1.63,
-    "best_pct": 78.81,
+    "trades": 331,
+    "win_rate": 47.1,
+    "total_return_pct": 977.97,
+    "avg_return_pct": 2.95,
+    "avg_win_pct": 12.24,
+    "avg_loss_pct": -5.32,
+    "profit_factor": 2.05,
+    "best_pct": 161.76,
     "worst_pct": -19.89,
-    "expectancy_pct": 1.82
+    "expectancy_pct": 2.95
    },
    "trade_metrics_generated": {
     "trades": 640,
@@ -607,12 +609,12 @@
     "expectancy_pct": 2.17
    },
    "strategy_equity": {
-    "sharpe": 0.44,
-    "sortino": 0.59,
-    "max_drawdown_pct": 16.15,
-    "total_return_pct": 25.99,
-    "cagr_pct": 2.86,
-    "volatility_pct": 6.99
+    "sharpe": 0.99,
+    "sortino": 1.44,
+    "max_drawdown_pct": 17.51,
+    "total_return_pct": 105.54,
+    "cagr_pct": 9.2,
+    "volatility_pct": 9.32
    },
    "benchmark_index_bh": {
     "sharpe": 0.75,
@@ -625,7 +627,7 @@
     "start": "2019-01-31",
     "end": "2026-12-28"
    },
-   "dsr_40trials": 0.18,
+   "dsr_40trials": 0.738,
    "sector_map_coverage": "20/20 current cached sectors (not PIT)",
    "turbulence_blocked_days": 27,
    "earnings_counterfactual": {
@@ -657,20 +659,20 @@
     "note": "filing date proxies earnings announcement"
    },
    "baseline_risk": {
-    "volatility_pct": 6.99,
-    "time_in_market_avg_exposure_pct": 25.9,
-    "calmar": 0.177,
-    "beta_vs_index": 0.144,
+    "volatility_pct": 9.32,
+    "time_in_market_avg_exposure_pct": 53.5,
+    "calmar": 0.525,
+    "beta_vs_index": 0.246,
     "beta_pairs": 2063,
     "max_dd_by_year_pct": {
      "2019": 7.04,
      "2020": 8.96,
      "2021": 5.02,
-     "2022": 13.95,
-     "2023": 0.0,
-     "2024": 0.0,
-     "2025": 0.0,
-     "2026": 0.0
+     "2022": 15.35,
+     "2023": 5.23,
+     "2024": 3.3,
+     "2025": 4.93,
+     "2026": 4.92
     }
    },
    "beat_benchmark_risk_adjusted": false
