@@ -1,15 +1,21 @@
 """Market calendars: weekend + holiday checks for IN (NSE) and US (NYSE).
-Holiday lists are the published 2026/2027 calendars; verify each January.
+Holiday lists cover 2026/2027 only (see CALENDAR_YEARS); verify each January.
+IN 2027: NSE circular NSE/CMTR/78111 (ref 173/2026, 22 Dec 2026), Capital
+Market segment — weekday closures only; weekend holidays need no entry, and
+29 Oct 2027 is closed for regular trading (Muhurat session only, time TBA).
+US 2027: NYSE Group 2027/2028/2029 holiday calendar (22 Dec 2026).
 Digest crons also do their own holiday check — this is the code-level one."""
 import datetime
 
-IN_HOLIDAYS = {  # NSE trading holidays
+CALENDAR_YEARS = {2026, 2027}  # years the lists below are verified for
+
+IN_HOLIDAYS = {  # NSE trading holidays (weekday closures)
     "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31", "2026-04-03",
     "2026-04-14", "2026-05-01", "2026-05-28", "2026-06-26", "2026-09-14",
     "2026-10-02", "2026-10-20", "2026-11-08", "2026-11-10", "2026-11-24",
     "2026-12-25",
-    "2027-01-26", "2027-03-22", "2027-04-14", "2027-04-15", "2027-05-01",
-    "2027-08-15", "2027-10-02", "2027-12-25",
+    "2027-01-26", "2027-03-10", "2027-03-22", "2027-03-26", "2027-04-14",
+    "2027-04-15", "2027-04-19", "2027-05-17", "2027-06-16", "2027-10-29",
 }
 US_HOLIDAYS = {  # NYSE holidays
     "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25",
@@ -33,6 +39,7 @@ def next_trading_day(market: str, day: datetime.date = None) -> datetime.date:
 def market_status(market: str, day: datetime.date = None) -> dict:
     day = day or datetime.date.today()
     return {"market": market, "date": day.isoformat(),
+            "calendar_known": day.year in CALENDAR_YEARS,
             "trading_day": is_trading_day(market, day),
             "early_close": day.isoformat() in US_EARLY_CLOSE if market == "US" else False,
             "next_trading_day": next_trading_day(market, day).isoformat()}
