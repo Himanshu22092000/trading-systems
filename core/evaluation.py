@@ -101,7 +101,7 @@ def bootstrap_ci(returns_pct, n=2000, seed=42):
 
 def cost_sensitivity(trades, base_cost_pct, multipliers=(1, 2)):
     """Re-price trade returns at 1x/2x round-trip costs (Vibe-Trading
-    cost-stress lesson). IN baseline 0.42% RT all-in, US 0.25%."""
+    cost-stress lesson). IN baseline 0.42% RT all-in, US 0.85% RT incl. FX (config.py)."""
     out = {}
     for m in multipliers:
         adj = [t["return_pct"] - base_cost_pct*(m-1) for t in trades]

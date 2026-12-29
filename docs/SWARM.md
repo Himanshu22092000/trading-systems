@@ -6,7 +6,7 @@ swarm with structured votes, quorum rules and a dissent penalty.
 Signals + paper only; no LLM swarm, no paid APIs, no broker orders.
 
 ```
-                 500-stock universe (Nifty 500 / S&P 500)
+                 1000-stock universe (Nifty 1000 / S&P 500)
                               |
                     stage 1: parallel bars + technicals
                     liquidity prefilter -> top-100 shortlist

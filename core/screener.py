@@ -1,6 +1,6 @@
-"""Universe screener, two-stage for 500-stock universes (25 Dec 2026).
+"""Universe screener, two-stage for 1000-stock universes.
 
-Stage 1 (all ~500): parallel daily-bar fetch (bounded concurrency,
+Stage 1 (all names): parallel daily-bar fetch (bounded concurrency,
 12h disk cache), technicals + factors, liquidity/price prefilter,
 pre-score = technical analyst score. Cheap, no fundamentals.
 Stage 2 (shortlist, default top 100 eligible): fundamentals fetched
@@ -17,10 +17,12 @@ from .factors import composite_rank, fundamental_factors, factors as ts_factors
 from .data import fetch_many, fundamentals_many
 
 SHORTLIST_N = 100
-# Same floors as engine veto: names below them can never BUY, so they
-# never earn a fundamentals fetch.
-MIN_ADTV = {"IN": 5e7, "US": 5e6}
-MIN_PRICE = {"IN": 20, "US": 5}
+# Liquidity floors from config.py (single source, same as engine veto).
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from config import MARKETS
+MIN_ADTV = {k: v.min_adtv for k, v in MARKETS.items()}
+MIN_PRICE = {k: v.min_price for k, v in MARKETS.items()}
 
 def analyse(ticker: str, market: str, **kw) -> dict:
     from agents.pipeline import run_pipeline
@@ -32,7 +34,9 @@ def scan(universe: list, market: str, shortlist_n: int = SHORTLIST_N,
     from core.indicators import technicals
     from core.calendar import is_market_open
     t0 = time.time()
-    frames = fetch_many(universe, workers=workers)
+    index_ticker = MARKETS[market].index_ticker
+    frames = fetch_many(list(universe) + [index_ticker], workers=workers)
+    index_frame = frames.pop(index_ticker, None)
     t_fetch = time.time() - t0
 
     stage1, factor_table, errors = {}, {}, []
@@ -121,8 +125,22 @@ def scan(universe: list, market: str, shortlist_n: int = SHORTLIST_N,
     else:
         turb = {"turbulence": 0.0, "threshold": None, "blocked": False,
                 "note": "insufficient universe"}
+    # Regime gate (Phase 1 backtest parity: index close > EMA50 for
+    # new entries). Missing/corrupt index data fails closed.
+    from core.turbulence import regime_gate
+    if index_frame is None or isinstance(index_frame, Exception):
+        regime = {"regime": "unknown", "risk_on": False,
+                  "note": "index data unavailable: gate fails closed"}
+    else:
+        try:
+            regime = regime_gate(list(index_frame.Close))
+        except Exception:
+            regime = {"regime": "unknown", "risk_on": False,
+                      "note": "index data corrupt: gate fails closed"}
     for r in results:
         r["turbulence_blocked"] = bool(turb.get("blocked"))
+        r["regime"] = regime.get("regime")
+        r["regime_blocked"] = not regime.get("risk_on", False)
 
     light = [{"ticker": tk, "stage": "screened_out",
               "pre_score": stage1[tk]["pre_score"],
@@ -138,7 +156,7 @@ def scan(universe: list, market: str, shortlist_n: int = SHORTLIST_N,
             "errors": len(errors), "eligible": len(ranked),
             "shortlist": len(shortlist), "market_open": market_open,
             "sector_pods": len(sector_pods),
-            "turbulence": turb,
+            "turbulence": turb, "regime": regime,
             "fetch_secs": round(t_fetch, 1),
             "stage2_secs": round(time.time() - t1, 1),
             "total_secs": round(time.time() - t0, 1),

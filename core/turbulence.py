@@ -57,17 +57,22 @@ def dissimilarity_index(features_today, features_history) -> float:
     return round(float(np.mean(np.abs((today - mu) / sd))), 3)
 
 def regime_gate(index_closes) -> dict:
-    """Index trend regime: above EMA50 = risk-on for breakout entries."""
+    """Index trend regime, backtest parity: risk_on iff index close is
+    above its EMA50 (core/backtest.py regime_filter). Bull/bear labels
+    also use EMA200. Insufficient/corrupt data fails closed."""
     closes = np.asarray(index_closes, dtype=float)
-    if len(closes) < 60:
-        return {"regime": "unknown", "risk_on": True}
-    if not np.isfinite(closes[-200:]).all() or closes[-1] <= 0:
+    if len(closes) < 60 or not np.isfinite(closes[-200:]).all() or closes[-1] <= 0:
         return {"regime": "unknown", "risk_on": False,
-                "note": "corrupt closes: gate fails closed"}
-    ema50 = closes[-50:].mean()  # simple proxy, deterministic
-    ema200 = closes[-200:].mean() if len(closes) >= 200 else ema50
+                "note": "insufficient/corrupt closes: gate fails closed"}
+    def _ema(values, span):
+        alpha = 2.0 / (span + 1)
+        out = values[0]
+        for v in values[1:]:
+            out = alpha * v + (1 - alpha) * out
+        return out
+    ema50 = _ema(closes, 50)
+    ema200 = _ema(closes, 200) if len(closes) >= 200 else ema50
     price = closes[-1]
-    regime = "bull" if price > ema50 > ema200 else \
-        "bear" if price < ema50 < ema200 else "sideways"
-    return {"regime": regime, "risk_on": regime != "bear",
+    regime = "bull" if price > ema50 > ema200 else "bear" if price < ema50 < ema200 else "sideways"
+    return {"regime": regime, "risk_on": bool(price > ema50),
             "price_vs_ema50_pct": round(float(price/ema50-1)*100, 2)}

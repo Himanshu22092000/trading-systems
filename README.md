@@ -27,11 +27,14 @@ for t in tests/test_*.py; do .venv/bin/python $t; done
 scores + evidence) → persona committee (Buffett/Graham/Lynch/Taleb,
 dispersion-penalised) → bull/bear debate (bounded modifier) → trader
 (ATR levels, never LLM prices) → risk team → **deterministic veto**
-(fundamentals <55, red flags, confidence <50, illiquidity, RR <1.8,
+(fundamentals <55, red flags, confidence <65, illiquidity, RR <1.8,
 earnings <48h, circuit) → portfolio manager (1% risk sizing, 15%
 position / 25% sector / 90% gross caps, drawdown halt) → immutable
 signal record (git sha + config hash + F/T/N/S) → paper ledger with
-idempotency keys + shadow book for vetoed signals.
+idempotency keys + capped shadow book for vetoed signals. Phase 1:
+paper/backtest cost parity (IN 0.42% RT, US 0.85% RT incl. FX),
+rejection log, daily equity snapshots, signal outcome statuses,
+regime/daily-loss/drawdown-reset gates wired live.
 
 Confidence = 0.35F + 0.30T + 0.20N + 0.15S, divergence penalty,
 debate ±10, −10/stale feed, **capped at 85**. Massive buying alone
@@ -52,7 +55,7 @@ Deterministic regardless of completion order; failed agents abstain.
   SEC EDGAR point-in-time), backtest (walk-forward), evaluation
   (purged WF, DSR, bootstrap, calibration), metrics, models
 - `india/`, `us/` — universes (Nifty 1000 / S&P 500 full, core 20 quick), cost models
-- `config/` — scoring.yaml, india.yaml, us.yaml (+ `config.py`)
+- `config.py` — single source of truth (markets/costs/risk/weights); former `config/*.yaml` removed Phase 1 (never loaded)
 - `dashboard/` — local read-only dashboard (stdlib)
 - `docs/REFERENCES.md` — per-repo method map; `ARCHITECTURE.md` — design
 - `upstream/` — reference clones of the 10 repos (gitignored, not run)

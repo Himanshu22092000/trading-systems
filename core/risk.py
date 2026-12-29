@@ -62,18 +62,30 @@ def exposure_check(positions, capital, new_value, sector, max_gross_pct=90.0,
         reasons.append("max_positions")
     return reasons
 
-def drawdown_state(equity_curve, halt_pct=15.0):
-    """equity_curve: list of equity values oldest->newest."""
-    if not equity_curve:
-        return {"peak": 0, "current": 0, "drawdown_pct": 0.0, "halted": False}
-    peak = max(equity_curve); current = equity_curve[-1]
+def drawdown_state(equity_curve, halt_pct=15.0, reset_pct=5.0):
+    """Halt/reset hysteresis (Phase 1): halt at drawdown >= halt_pct,
+    stay halted until drawdown recovers to <= reset_pct. Scanned in
+    order: recovered breaches do not halt forever; partial recovery
+    (15% -> 10%) still halts."""
+    vals = [float(v) for v in (equity_curve or []) if _finite(v) and float(v) > 0]
+    if not vals:
+        return {"peak": 0, "current": 0, "drawdown_pct": 0.0, "halted": False, "reset_pct": reset_pct}
+    peak, halted = vals[0], False
+    for v in vals:
+        peak = max(peak, v)
+        dd = (peak - v) / peak * 100 if peak > 0 else 0.0
+        if dd >= halt_pct:
+            halted = True
+        elif halted and dd <= reset_pct:
+            halted = False
+    current = vals[-1]
     dd = (peak - current) / peak * 100 if peak > 0 else 0.0
     return {"peak": peak, "current": current, "drawdown_pct": round(dd, 2),
-            "halted": dd >= halt_pct}
+            "halted": halted, "reset_pct": reset_pct}
 
 def daily_loss_halt(day_start_equity, current_equity, max_daily_loss_pct=3.0):
-    if day_start_equity <= 0:
-        return False
+    if not _finite(day_start_equity) or not _finite(current_equity) or day_start_equity <= 0:
+        return True  # corrupt equity fails closed
     return (day_start_equity - current_equity) / day_start_equity * 100 \
         >= max_daily_loss_pct
 

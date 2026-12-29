@@ -24,8 +24,15 @@ from .indicators import ema, rsi, atr, technical_score, fundamental_score
 from .factors import factor_score
 from .engine import Scores, Candidate, signal
 
-SLIPPAGE = 0.0015
-FEES = {"IN": 0.0012, "US": 0.0005}  # round-trip approx, excl. FX (see costs.py)
+# Phase 1 cost parity: values come from config.py, identical to paper
+# fills. FEES = round-trip fees + FX (US incl. 0.60% FX buffer);
+# SLIPPAGE = per side. Totals: IN 0.42% RT, US 0.85% RT.
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from config import MARKETS as _MARKETS, RISK as _RISK
+SLIPPAGE = {k: v.slippage for k, v in _MARKETS.items()}
+FEES = {k: v.fee_round_trip + v.fx_round_trip for k, v in _MARKETS.items()}
+_LEGACY_SLIPPAGE, _LEGACY_FEES = 0.0015, {"IN": 0.0012, "US": 0.0005}
 INDIA_F_PROXY = 60.0  # neutral, labelled: no free PIT fundamentals for IN
 
 # ---- point-in-time fundamental score provider ---------------------------
@@ -198,7 +205,7 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
     if signal_start is not None:
         i = max(i, int(df.index.searchsorted(signal_start))
                 if isinstance(signal_start, str) else int(signal_start))
-    slip = SLIPPAGE * cost_mult
+    slip = (_LEGACY_SLIPPAGE if legacy else SLIPPAGE[market]) * cost_mult
     while i < len(df) - 1:
         t = _tech_at(p, i)
         if any(math.isnan(x) for x in t.values()):
@@ -243,10 +250,10 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
                                    debate_mod if swarm else 0.0)
             rr = 2.0 if target_r_cap is None else (
                 (target - entry) / risk if risk > 0 else 0)
-            liquid = (t["adtv"] >= (5e7 if market == "IN" else 5e6)
-                      and entry >= (20 if market == "IN" else 5))
-            gates_ok = (conf >= entry_conf and f_score >= 55
-                        and not flags and liquid and rr >= 1.8
+            liquid = (t["adtv"] >= _MARKETS[market].min_adtv
+                      and entry >= _MARKETS[market].min_price)
+            gates_ok = (conf >= entry_conf and f_score >= _RISK.min_fundamental
+                        and not flags and liquid and rr >= _RISK.min_risk_reward
                         and swarm_ok)
         regime_ok = True
         if regime_filter and index_df is not None:
@@ -277,7 +284,7 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
         if exit_price is None:
             exit_day = min(i + hold_days, len(df) - 1)
             exit_price = float(df.Close.iloc[exit_day])
-        ret = (exit_price * (1 - slip) / entry - 1) - FEES[market] * cost_mult
+        ret = (exit_price * (1 - slip) / entry - 1) - (_LEGACY_FEES[market] if legacy else FEES[market]) * cost_mult
         trades.append({"ticker": ticker,
                        "entry_day": str(df.index[i + 1].date()),
                        "exit_day": str(df.index[exit_day].date()),
@@ -287,7 +294,8 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
                        "reason": reason, "return_pct": round(ret * 100, 2),
                        "confidence": conf, "f_score": round(f_score, 1),
                        "t_score": round(t_score, 1),
-                       "hold_bars": exit_day - i})
+                       "hold_bars": exit_day - i,
+                       "cost_pct": round((2 * slip + (_LEGACY_FEES[market] if legacy else FEES[market]) * cost_mult) * 100, 3)})
         i = exit_day + 1
     wins = [t for t in trades if t["return_pct"] > 0]
     return {"ticker": ticker, "trades": len(trades),

@@ -1,5 +1,8 @@
 """Deterministic scoring, gates and risk veto. No LLM, no network."""
 from dataclasses import dataclass, field
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from config import MARKETS, RISK, WEIGHTS
 
 @dataclass
 class Scores:
@@ -7,11 +10,15 @@ class Scores:
     debate_modifier: float = 0.0; stale_feeds: int = 0
 
 def confidence(s: Scores) -> int:
-    raw = 0.35*s.fundamental + 0.30*s.technical + 0.20*s.news + 0.15*s.sentiment
+    raw = (WEIGHTS.fundamental*s.fundamental + WEIGHTS.technical*s.technical
+           + WEIGHTS.news*s.news + WEIGHTS.sentiment*s.sentiment)
     div = abs(s.technical - s.fundamental)
-    if div > 35: raw -= 0.30 * (div - 35)
-    raw += max(-10, min(10, s.debate_modifier)) - 10*s.stale_feeds
-    return max(0, min(85, round(raw)))  # cap: no signal is >85 without live debate
+    if div > WEIGHTS.divergence_threshold:
+        raw -= WEIGHTS.divergence_penalty_per_point * (div - WEIGHTS.divergence_threshold)
+    raw += (max(-WEIGHTS.debate_modifier_cap,
+                min(WEIGHTS.debate_modifier_cap, s.debate_modifier))
+            - WEIGHTS.stale_feed_penalty*s.stale_feeds)
+    return max(0, min(RISK.confidence_cap, round(raw)))
 
 @dataclass
 class Candidate:
@@ -30,12 +37,13 @@ class Candidate:
 
 def veto_reasons(c: Candidate, s: Scores) -> list:
     r = []
-    if s.fundamental < 55: r.append("fundamentals_below_55")
+    if s.fundamental < RISK.min_fundamental: r.append("fundamentals_below_55")
     if c.red_flags: r.append("red_flags:" + ",".join(c.red_flags))
-    if confidence(s) < 65: r.append("confidence_below_65")  # BUY bar = High band; backtest parity
-    if c.market == "IN" and (c.adtv < 5e7 or c.entry < 20): r.append("illiquid_in")
-    if c.market == "US" and (c.adtv < 5e6 or c.entry < 5): r.append("illiquid_us")
-    if c.risk_reward < 1.8: r.append("risk_reward_below_1.8")
+    if confidence(s) < RISK.min_confidence_buy: r.append("confidence_below_65")
+    mkt = MARKETS[c.market]
+    if c.adtv < mkt.min_adtv or c.entry < mkt.min_price:
+        r.append(f"illiquid_{c.market.lower()}")
+    if c.risk_reward < RISK.min_risk_reward: r.append("risk_reward_below_1.8")
     if c.earnings_within_48h: r.append("earnings_within_48h")
     if c.circuit_last_session: r.append("circuit_last_session")
     if c.extended: r.append("extended_above_ema20_8pct")

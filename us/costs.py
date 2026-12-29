@@ -19,4 +19,6 @@ def round_trip_cost_pct(price=100, qty=10, slippage_pct=0.10,
     return round(total / value * 100 + 2 * slippage_pct
                  + 2 * fx_spread_pct, 3)
 
-BASELINE_RT_PCT = 0.25
+# Phase 1 parity baseline incl. FX buffer: 0.25 excl. FX + 0.60 FX = 0.85.
+BASELINE_RT_PCT = 0.85
+BASELINE_RT_PCT_EXCL_FX = 0.25

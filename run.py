@@ -25,6 +25,8 @@ Subcommands:
     python run.py reflect          self-improvement reflection (evidence-gated)
     python run.py score            composite score vs state/goal.yaml
     python run.py export-trades    paper trades -> state/trades.jsonl
+    python run.py migrate-phase1   backup DBs, repair legacy signal rows,
+                                   sync outcomes, snapshot equity (paper only)
 Signals + paper only. No broker orders anywhere.
 """
 import sys, json
@@ -49,7 +51,9 @@ def cmd_scan(market, full=True, as_json=False, record_signals=True, top=40):
     turb_str = (f" | turb {turb.get('turbulence')}"
                 f"{' BLOCKED' if turb.get('blocked') else ''}"
                 if turb.get("threshold") is not None else "")
-    print(f"{market} scan: universe {stats['universe']} | fetched "
+    regime = stats.get("regime") or {}
+    print(f"{market} scan: regime {regime.get('regime')} "
+          f"risk_on={regime.get('risk_on')} | universe {stats['universe']} | fetched "
           f"{stats['fetched']} | errors {stats['errors']} | liquid "
           f"{stats['eligible']} | shortlist {stats['shortlist']} | "
           f"{stats['total_secs']}s (fetch {stats['fetch_secs']}s) | "
@@ -113,6 +117,19 @@ def cmd_scan(market, full=True, as_json=False, record_signals=True, top=40):
                   + f"{','.join(r.get('setups') or [])} "
                   f"{' '.join(r['veto_reasons'])}")
             shown += 1
+    if record_signals:
+        # Phase 1: daily equity snapshots (idempotent per day, real +
+        # shadow) and signal-outcome sync on every recorded scan.
+        try:
+            from core.paper import sync_signal_outcomes
+            snap_prices = {r["ticker"]: r["entry"] for r in results
+                           if "entry" in r and r.get("ticker")}
+            portfolio.snapshot_equity(market, snap_prices, note="scan")
+            portfolio.snapshot_equity(market, snap_prices, note="scan",
+                                      shadow=True)
+            sync_signal_outcomes()
+        except Exception as e:
+            print("snapshot/sync warning:", e)
     buys = sum(1 for r in results if r.get("action") == "BUY")
     errs = [r for r in results if "error" in r]
     print(f"shortlist BUY {buys} | shown {shown} of {stats['shortlist']} "
@@ -183,6 +200,12 @@ def cmd_paper(market):
             pass
     print("closed:", portfolio.check_exits(market, prices))
     print(json.dumps(portfolio.snapshot_equity(market, prices), indent=1))
+    print("shadow equity:", json.dumps(
+        portfolio.snapshot_equity(market, prices, shadow=True), indent=1))
+    from core.paper import sync_signal_outcomes
+    print("signal statuses:", sync_signal_outcomes())
+    print("recent rejections:", json.dumps(
+        portfolio.rejections(market, limit=10), indent=1))
     print("open:", json.dumps(portfolio.open_positions(market), indent=1))
     print("shadow veto audit:",
           json.dumps(portfolio.shadow_report(market, prices), indent=1))
@@ -301,7 +324,8 @@ def cmd_evaluate(market, full=False, years=2, n_trials=6):
                 fac_dist52.setdefault(ds, {})[tk] = float(dist52_s.loc[dt])
             if not pd.isna(rsi_s.loc[dt]):
                 fac_rsi.setdefault(ds, {})[tk] = float(rsi_s.loc[dt])
-    base_cost = (FEES[market] + 0.003) * 100  # RT fees + 0.15%/side slippage in %
+    from config import MARKETS as _M
+    base_cost = _M[market].total_round_trip_cost * 100  # all-in RT % (Phase 1)
     mc_ref = next(iter(frames.values()), None)
     mc = random_entry_monte_carlo(mc_ref, len(trades)) if mc_ref is not None else None
     out = {
@@ -320,6 +344,33 @@ def cmd_evaluate(market, full=False, years=2, n_trials=6):
         },
     }
     print(json.dumps(out, indent=1, default=str))
+
+def cmd_migrate_phase1():
+    """Phase 1 ledger repair: backup, cleanup, outcome sync, snapshots."""
+    import os, shutil, datetime
+    from core import portfolio
+    from core.paper import cleanup_legacy, sync_signal_outcomes, DB as SIG_DB
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_dir = os.path.join(portfolio.DATA, "backups", f"phase1-{stamp}")
+    os.makedirs(backup_dir, exist_ok=True)
+    for path in (SIG_DB, os.path.join(portfolio.DATA, "paper_in.db"),
+                 os.path.join(portfolio.DATA, "paper_us.db")):
+        if os.path.exists(path):
+            shutil.copy2(path, backup_dir)
+    print("backups:", backup_dir)
+    print("signal cleanup:", json.dumps(cleanup_legacy(), indent=1))
+    # Ensure new tables/columns exist in both market DBs, then snapshot
+    # with entry-price marks (no network): equity rows start today.
+    for market in ("IN", "US"):
+        portfolio._db(market).close()
+        prices = {p["ticker"]: p["entry"] for p in
+                  portfolio.open_positions(market)
+                  + portfolio.open_positions(market, shadow=True)}
+        print(market, "equity:", portfolio.snapshot_equity(
+            market, prices, note="phase1_migrate"))
+        print(market, "shadow equity:", portfolio.snapshot_equity(
+            market, prices, note="phase1_migrate", shadow=True))
+    print("signal statuses:", sync_signal_outcomes())
 
 def main(argv):
     if not argv:
@@ -374,6 +425,8 @@ def main(argv):
             print(m, json.dumps(composite_score(
                 eq["total_return_pct"] or 0, eq["max_drawdown_pct"] or 0,
                 eq["sharpe"])))
+    elif cmd == "migrate-phase1":
+        cmd_migrate_phase1()
     elif cmd == "export-trades":
         from core.reflection import export_trades_jsonl
         print(export_trades_jsonl())
