@@ -1,0 +1,68 @@
+"""Shared entry clamps (Gemini Phase A P0): sector cap + turbulence
+gate, one implementation for paper (live) and backtest equity sim.
+
+Sector: paper uses live Yahoo sector; sim uses sector_map supplied
+by caller (current cached .info sectors for core frames — labelled
+not-PIT, sectors rarely change but this is stated, not hidden).
+Turbulence: live gate = Mahalanobis index vs 99th percentile of its
+own sampled history (core.turbulence.turbulence_gate). The sim series
+reproduces that exactly per date from the frames' return matrix:
+T[d] from returns<=d, threshold = pct99 of T[80:d:5], blocked T>thr.
+Live uses top-30 liquid names that day; sim uses the frames given
+(core-20 in gate run) — universe difference labelled in docs.
+"""
+import json, os
+import numpy as np
+
+CACHE = os.path.join(os.path.dirname(__file__), "..", "data", "cache")
+
+def sector_cap_reason(positions, equity, new_value, sector,
+                      max_sector_pct=25.0):
+    if not sector or not equity:
+        return []
+    sector_value = sum(p["value"] for p in positions
+                       if p.get("sector") == sector) + new_value
+    return ["sector_cap"] if sector_value / equity * 100 > max_sector_pct else []
+
+def cached_sector_map(tickers):
+    """Current sectors from cached Yahoo .info (no network). Missing
+    -> None (cap cannot bind, counted by caller). Not PIT."""
+    out = {}
+    for tk in tickers:
+        path = os.path.join(CACHE, f"{tk.replace('.', '_')}_info.json")
+        sector = None
+        if os.path.exists(path):
+            try:
+                sector = json.load(open(path)).get("sector")
+            except Exception:
+                sector = None
+        out[tk] = sector
+    return out
+
+def turbulence_blocked_dates(frames, min_history=120):
+    """{date_str: blocked_bool} for dates with enough history.
+    Exact series form of core.turbulence.turbulence_gate."""
+    import pandas as pd
+    from .turbulence import turbulence_index
+    cols = {tk: df.Close.pct_change(fill_method=None)
+            for tk, df in frames.items() if len(df) >= min_history}
+    if len(cols) < 3:
+        return {}
+    ret = pd.DataFrame(cols).dropna()
+    if len(ret) < min_history:
+        return {}
+    values = ret.values
+    if not np.isfinite(values).all():
+        return {str(d.date()): True for d in ret.index[min_history:]}
+    series = [None] * len(ret)
+    for d in range(80, len(ret)):
+        series[d] = turbulence_index(values[:d + 1])
+    out = {}
+    for d in range(min_history, len(ret)):
+        hist = [series[i] for i in range(80, d, 5)
+                if series[i] is not None]
+        if not hist or series[d] is None:
+            continue
+        thr = float(np.percentile(hist, 99))
+        out[str(ret.index[d].date())] = bool(series[d] > thr)
+    return out

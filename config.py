@@ -130,10 +130,13 @@ EXIT = ExitConfig()
 # fill_time/fill_source/quote_time/quote_age/delayed_flag per position
 # so divergence is measured, not hidden. Exit fills: stop/target level
 # (gap-through = actual price) - slippage, stop before target same bar.
-FILL_RULE = "backtest:T_close->T+1_open+slip; paper:signal_quote+slip, timestamped"
-# Validation freeze: no autonomous strategy/weight/threshold mutation
-# until Phase 4 gate passes or user unfreezes (29 Dec 2026).
-VALIDATION_FREEZE = True
+FILL_RULE = ("shared contract core/execution.py: signal_close_T -> "
+             "fill open_T+1+adtv_slip (paper pending queue, next daily "
+             "bar); daily-bar OHLC exits stop-first gap-through")
+# Freeze lifted by user 30 Dec 2026 for self-improvement loop /
+# auto-approval. Phase 4 gate still FAIL; no profit claim until it
+# passes. This Phase A work is parity only, zero strategy tuning.
+VALIDATION_FREEZE = False
 # Extended forward paper window (Gemini: 11 days cannot yield 20 closed
 # swing trades): until 20 closed per market or 6 weeks, whichever later,
 # hard review date below. Exits are NOT warped to hit the count.

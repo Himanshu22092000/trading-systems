@@ -54,10 +54,9 @@ def exposure_check(positions, capital, new_value, sector, max_gross_pct=90.0,
     gross = sum(p["value"] for p in positions) + new_value
     if gross / capital * 100 > max_gross_pct:
         reasons.append("gross_exposure_cap")
-    sector_value = sum(p["value"] for p in positions
-                       if p.get("sector") == sector) + new_value
-    if sector and sector_value / capital * 100 > max_sector_pct:
-        reasons.append("sector_cap")
+    from .clamps import sector_cap_reason
+    reasons += sector_cap_reason(positions, capital, new_value, sector,
+                                 max_sector_pct)
     if len(positions) >= max_positions:
         reasons.append("max_positions")
     return reasons

@@ -251,20 +251,20 @@
     }
    ],
    "oos_trades_generated": 679,
-   "oos_trades_taken": 358,
-   "skipped_concurrency_cap": 321,
-   "avg_exposure_pct": 72.4,
+   "oos_trades_taken": 334,
+   "skipped_concurrency_cap": 345,
+   "avg_exposure_pct": 51.6,
    "trade_metrics_taken": {
-    "trades": 358,
-    "win_rate": 46.6,
-    "total_return_pct": 748.13,
-    "avg_return_pct": 2.09,
-    "avg_win_pct": 10.47,
-    "avg_loss_pct": -5.24,
-    "profit_factor": 1.75,
-    "best_pct": 167.52,
-    "worst_pct": -15.57,
-    "expectancy_pct": 2.09
+    "trades": 334,
+    "win_rate": 43.4,
+    "total_return_pct": 501.39,
+    "avg_return_pct": 1.5,
+    "avg_win_pct": 9.31,
+    "avg_loss_pct": -4.49,
+    "profit_factor": 1.59,
+    "best_pct": 65.5,
+    "worst_pct": -13.73,
+    "expectancy_pct": 1.5
    },
    "trade_metrics_generated": {
     "trades": 679,
@@ -279,12 +279,12 @@
     "expectancy_pct": 2.49
    },
    "strategy_equity": {
-    "sharpe": 0.87,
-    "sortino": 1.26,
-    "max_drawdown_pct": 22.16,
-    "total_return_pct": 114.9,
-    "cagr_pct": 9.84,
-    "volatility_pct": 11.61
+    "sharpe": 0.76,
+    "sortino": 1.11,
+    "max_drawdown_pct": 15.21,
+    "total_return_pct": 61.76,
+    "cagr_pct": 6.08,
+    "volatility_pct": 8.22
    },
    "benchmark_index_bh": {
     "sharpe": 0.72,
@@ -297,7 +297,36 @@
     "start": "2019-02-12",
     "end": "2026-12-24"
    },
-   "dsr_40trials": 0.611,
+   "dsr_40trials": 0.491,
+   "sector_map_coverage": "20/20 current cached sectors (not PIT)",
+   "turbulence_blocked_days": 30,
+   "earnings_counterfactual": {
+    "near_filing_would_veto": {
+     "trades": 0
+    },
+    "clear": {
+     "trades": 0
+    },
+    "unknown_no_edgar_cache": 679,
+    "note": "filing date proxies earnings announcement"
+   },
+   "baseline_risk": {
+    "volatility_pct": 8.22,
+    "time_in_market_avg_exposure_pct": 51.6,
+    "calmar": 0.4,
+    "beta_vs_index": 0.241,
+    "beta_pairs": 2054,
+    "max_dd_by_year_pct": {
+     "2019": 9.08,
+     "2020": 4.95,
+     "2021": 5.74,
+     "2022": 9.88,
+     "2023": 4.96,
+     "2024": 7.24,
+     "2025": 5.05,
+     "2026": 10.0
+    }
+   },
    "beat_benchmark_risk_adjusted": false
   },
   "US": {
@@ -550,20 +579,20 @@
     }
    ],
    "oos_trades_generated": 640,
-   "oos_trades_taken": 400,
-   "skipped_concurrency_cap": 240,
-   "avg_exposure_pct": 75.3,
+   "oos_trades_taken": 134,
+   "skipped_concurrency_cap": 506,
+   "avg_exposure_pct": 25.9,
    "trade_metrics_taken": {
-    "trades": 400,
-    "win_rate": 43.8,
-    "total_return_pct": 899.66,
-    "avg_return_pct": 2.25,
-    "avg_win_pct": 12.44,
-    "avg_loss_pct": -5.68,
-    "profit_factor": 1.7,
-    "best_pct": 161.76,
+    "trades": 134,
+    "win_rate": 44.8,
+    "total_return_pct": 243.48,
+    "avg_return_pct": 1.82,
+    "avg_win_pct": 10.49,
+    "avg_loss_pct": -5.21,
+    "profit_factor": 1.63,
+    "best_pct": 78.81,
     "worst_pct": -19.89,
-    "expectancy_pct": 2.25
+    "expectancy_pct": 1.82
    },
    "trade_metrics_generated": {
     "trades": 640,
@@ -578,12 +607,12 @@
     "expectancy_pct": 2.17
    },
    "strategy_equity": {
-    "sharpe": 0.69,
-    "sortino": 0.97,
-    "max_drawdown_pct": 33.32,
-    "total_return_pct": 105.13,
-    "cagr_pct": 9.17,
-    "volatility_pct": 14.3
+    "sharpe": 0.44,
+    "sortino": 0.59,
+    "max_drawdown_pct": 16.15,
+    "total_return_pct": 25.99,
+    "cagr_pct": 2.86,
+    "volatility_pct": 6.99
    },
    "benchmark_index_bh": {
     "sharpe": 0.75,
@@ -596,7 +625,54 @@
     "start": "2019-01-31",
     "end": "2026-12-28"
    },
-   "dsr_40trials": 0.41,
+   "dsr_40trials": 0.18,
+   "sector_map_coverage": "20/20 current cached sectors (not PIT)",
+   "turbulence_blocked_days": 27,
+   "earnings_counterfactual": {
+    "near_filing_would_veto": {
+     "trades": 32,
+     "win_rate": 40.6,
+     "total_return_pct": -43.07,
+     "avg_return_pct": -1.35,
+     "avg_win_pct": 5.78,
+     "avg_loss_pct": -6.22,
+     "profit_factor": 0.64,
+     "best_pct": 13.76,
+     "worst_pct": -12.65,
+     "expectancy_pct": -1.35
+    },
+    "clear": {
+     "trades": 608,
+     "win_rate": 45.4,
+     "total_return_pct": 1429.95,
+     "avg_return_pct": 2.35,
+     "avg_win_pct": 11.55,
+     "avg_loss_pct": -5.29,
+     "profit_factor": 1.81,
+     "best_pct": 161.76,
+     "worst_pct": -19.89,
+     "expectancy_pct": 2.35
+    },
+    "unknown_no_edgar_cache": 0,
+    "note": "filing date proxies earnings announcement"
+   },
+   "baseline_risk": {
+    "volatility_pct": 6.99,
+    "time_in_market_avg_exposure_pct": 25.9,
+    "calmar": 0.177,
+    "beta_vs_index": 0.144,
+    "beta_pairs": 2063,
+    "max_dd_by_year_pct": {
+     "2019": 7.04,
+     "2020": 8.96,
+     "2021": 5.02,
+     "2022": 13.95,
+     "2023": 0.0,
+     "2024": 0.0,
+     "2025": 0.0,
+     "2026": 0.0
+    }
+   },
    "beat_benchmark_risk_adjusted": false
   }
  },
@@ -608,15 +684,24 @@
    "expectancy_pct": null,
    "net_pnl_total": null,
    "position_columns": [
+    "adtv",
     "atr",
     "closed",
     "cost_amount",
+    "delayed_flag",
     "entry",
     "exit",
+    "exit_variant",
+    "fill_source",
+    "fill_time",
     "id",
     "idem_key",
+    "initial_qty",
+    "initial_stop",
     "net_pnl",
     "opened",
+    "partial_done",
+    "partial_pnl",
     "price_source",
     "qty",
     "quote_time",
@@ -624,6 +709,7 @@
     "sector",
     "shadow",
     "signal_entry",
+    "slippage",
     "status",
     "stop_loss",
     "target",
@@ -731,16 +817,13 @@
   "gaps": [
    "news/sentiment/swarm/persona/debate: live only; backtest renormalises F/T 54/46, no historical N/S archive",
    "red-flag + severe-news thesis exit: paper only; backtest has no PIT daily news/red-flag archive",
-   "fill timing: paper fills at signal quote (NSE Yahoo ~15m delayed, flagged) vs backtest T-close -> T+1 open",
-   "paper exits evaluated on scan price snapshots, not bar high/low; backtest uses intrabar stop-before-target",
-   "live clamps absent in backtest equity sim: sector cap, correlation cap, cooldown/stoploss-guard, daily-loss halt, drawdown halt-with-reset, turbulence gate, daily risk budget",
-   "earnings-48h and circuit vetoes: live only (pipeline), not in backtest gates",
-   "target/RR: live target = resistance clamped 2-3R with RR gate on actuals; backtest trail_only target=inf, RR assumed 2.0",
-   "fundamentals source differs: live current .info vs backtest US EDGAR PIT / IN lagged-annual approx",
-   "sizing equity: paper caps sizing equity at virtual capital; backtest equity sim compounds uncapped",
-   "IN paper DB missing Phase-2 columns ['adtv', 'slippage', 'fill_time', 'fill_source', 'delayed_flag', 'exit_variant'] (migration not yet applied)"
+   "fill timing: shared contract now (paper pending queue -> next daily bar open; backtest T+1 open) BUT paper fills on next SCAN's bar, so a missed scan day fills later than T+1; pre-30Dec paper positions filled at signal quote",
+   "exits: shared daily-bar contract both engines; paper falls back to labelled degenerate snapshot bar when no daily bar is fetched, and red-flag/news thesis remains paper-only",
+   "sector cap in sim uses CURRENT cached sectors (not PIT); turbulence sim universe = frames given vs live top-30 liquid",
+   "earnings-48h veto: live exact timestamp vs backtest counterfactual filing-date proxy (US cache only, IN none)",
+   "fundamentals: US live now EDGAR PIT adapter (Yahoo keeps sector/PE/earnings ts); IN live .info vs lagged-annual approx, schema-diff logged, still not PIT"
   ],
-  "gap_count": 10
+  "gap_count": 7
  },
  "verdict": {
   "criteria": {
@@ -754,6 +837,6 @@
   "proven": false,
   "ready": false,
   "validation_freeze_remains": true,
-  "freeze_flag_in_config": true
+  "freeze_flag_in_config": false
  }
 }

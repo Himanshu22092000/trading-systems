@@ -1,0 +1,88 @@
+{
+ "IN": {
+  "days": 30,
+  "tickers": 20,
+  "diff_count": 0,
+  "diffs": [],
+  "final_actions": {
+   "RELIANCE.NS": "stop",
+   "TCS.NS": "time_stop",
+   "HDFCBANK.NS": "none",
+   "INFY.NS": "stop",
+   "ICICIBANK.NS": "none",
+   "SBIN.NS": "stop",
+   "BHARTIARTL.NS": "stop",
+   "ITC.NS": "none",
+   "LT.NS": "time_stop",
+   "HINDUNILVR.NS": "none",
+   "BEL.NS": "time_stop",
+   "HAL.NS": "none",
+   "TITAN.NS": "stop",
+   "LUPIN.NS": "stop",
+   "CIPLA.NS": "none",
+   "MARUTI.NS": "time_stop",
+   "BAJAJFINSV.NS": "stop",
+   "ADANIENT.NS": "stop",
+   "NTPC.NS": "time_stop",
+   "POWERGRID.NS": "none"
+  }
+ },
+ "US": {
+  "days": 30,
+  "tickers": 20,
+  "diff_count": 0,
+  "diffs": [],
+  "final_actions": {
+   "MSFT": "stop",
+   "AAPL": "stop",
+   "NVDA": "stop",
+   "AMZN": "stop",
+   "GOOGL": "stop",
+   "META": "stop",
+   "AVGO": "stop",
+   "BRK-B": "stop",
+   "JPM": "stop",
+   "V": "none",
+   "UNH": "stop",
+   "XOM": "stop",
+   "MA": "none",
+   "PG": "none",
+   "HD": "stop",
+   "COST": "stop",
+   "MRK": "stop",
+   "PEP": "stop",
+   "KO": "stop",
+   "WMT": "stop"
+  }
+ },
+ "entry_fill": {
+  "queued": {
+   "opened": false,
+   "pending": true,
+   "shadow": false,
+   "reason": "pending_next_open"
+  },
+  "same_day_fills": 0,
+  "filled": [
+   {
+    "ticker": "REPLAY",
+    "status": "filled",
+    "fill_date": "2026-12-30",
+    "opened": true,
+    "shadow": false,
+    "qty": 1483,
+    "value": 149932.78,
+    "risk": 9047.78,
+    "fill_entry": 101.101,
+    "cost_amount": 179.92,
+    "slippage": 0.001,
+    "exit_variant": "trail_only",
+    "fill_time": "2026-12-29T19:03:04.781668+00:00",
+    "delayed_flag": false
+   }
+  ],
+  "expected_fill": 101.101,
+  "actual_fill": 101.101,
+  "ok": true
+ }
+}

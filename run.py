@@ -36,6 +36,21 @@ def _universe(market, full=False):
                      fromlist=["UNIVERSE", "CORE"])
     return mod.UNIVERSE if full else mod.CORE
 
+def _daily_bars(tickers):
+    """Latest daily bar per ticker {date,open,high,low,close}."""
+    from core.data import ohlcv
+    bars = {}
+    for tk in set(tickers):
+        try:
+            df = ohlcv(tk)
+            row = df.iloc[-1]
+            bars[tk] = {"date": str(df.index[-1].date()),
+                        "open": float(row.Open), "high": float(row.High),
+                        "low": float(row.Low), "close": float(row.Close)}
+        except Exception:
+            pass
+    return bars
+
 def cmd_scan(market, full=True, as_json=False, record_signals=True, top=40):
     from core.screener import scan
     from core.paper import record
@@ -64,24 +79,31 @@ def cmd_scan(market, full=True, as_json=False, record_signals=True, top=40):
         # NOFX execution priority: check exits on held positions BEFORE entries
         held_all = (portfolio.open_positions(market)
                     + portfolio.open_positions(market, shadow=True))
+        pending = portfolio.pending_entries(market)
+        bars = _daily_bars([p["ticker"] for p in held_all]
+                           + [p["ticker"] for p in pending])
+        exit_prices = {tk: b["close"] for tk, b in bars.items()}
+        contexts = {r["ticker"]: {"ema50": r.get("ema50"),
+                    "red_flags": r.get("red_flags"),
+                    "close": r.get("entry"), "bar": bars.get(r["ticker"])}
+                    for r in results if r.get("ticker")}
+        for tk, b in bars.items():
+            contexts.setdefault(tk, {"bar": b, "close": b["close"]})
         if held_all:
-            exit_prices = {r["ticker"]: r["entry"] for r in results
-                           if "entry" in r and r.get("ticker")}
-            for p in held_all:
-                if p["ticker"] not in exit_prices:
-                    try:
-                        exit_prices[p["ticker"]] = float(
-                            ohlcv(p["ticker"]).Close.iloc[-1])
-                    except Exception:
-                        pass
-            contexts = {r["ticker"]: {"ema50": r.get("ema50"),
-                        "red_flags": r.get("red_flags"),
-                        "close": r.get("entry")}
-                        for r in results if r.get("ticker")}
             exited = portfolio.check_exits(market, exit_prices,
                                            contexts=contexts)
             if exited:
                 print("exits first:", exited)
+        if pending:
+            filled = portfolio.process_pending_entries(
+                market, bars, prices=exit_prices)
+            if filled:
+                print("pending fills (next-open):", filled)
+                # Same-bar exits for newly filled (backtest parity).
+                exited2 = portfolio.check_exits(market, exit_prices,
+                                                contexts=contexts)
+                if exited2:
+                    print("same-bar exits:", exited2)
         held_tks = [p["ticker"] for p in portfolio.open_positions(market)]
         buy_tks = [r["ticker"] for r in results if r.get("action") == "BUY"]
         if held_tks and buy_tks:
@@ -196,14 +218,21 @@ def cmd_backtest(market, full=False, walk=False, years=2, cost_mult=1.0, legacy=
 def cmd_paper(market):
     from core import portfolio
     from core.data import ohlcv
-    prices = {}
-    for p in portfolio.open_positions(market) + \
-            portfolio.open_positions(market, shadow=True):
-        try:
-            prices[p["ticker"]] = float(ohlcv(p["ticker"]).Close.iloc[-1])
-        except Exception:
-            pass
-    print("closed:", portfolio.check_exits(market, prices))
+    held = (portfolio.open_positions(market)
+            + portfolio.open_positions(market, shadow=True))
+    pending = portfolio.pending_entries(market)
+    bars = _daily_bars([p["ticker"] for p in held]
+                       + [p["ticker"] for p in pending])
+    prices = {tk: b["close"] for tk, b in bars.items()}
+    contexts = {tk: {"bar": b, "close": b["close"]}
+                for tk, b in bars.items()}
+    print("closed:", portfolio.check_exits(market, prices,
+                                           contexts=contexts))
+    print("pending fills:", portfolio.process_pending_entries(
+        market, bars, prices=prices))
+    print("same-bar exits:", portfolio.check_exits(
+        market, prices, contexts=contexts))
+    print("pending remaining:", portfolio.pending_entries(market))
     print(json.dumps(portfolio.snapshot_equity(market, prices), indent=1))
     print("shadow equity:", json.dumps(
         portfolio.snapshot_equity(market, prices, shadow=True), indent=1))

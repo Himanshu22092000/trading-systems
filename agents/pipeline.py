@@ -41,6 +41,23 @@ def run_pipeline(ticker: str, market: str, llm=None,
     tech = dict(tech, price=priced["entry"])
     if fund is None:
         fund = fundamentals(ticker)
+    # Fundamentals parity: US live = EDGAR PIT adapter (backtest
+    # source); India live .info vs lagged-annual diff logged.
+    fund_source = "yahoo_info"
+    if market == "US":
+        from core.fundamentals_parity import us_edgar_live_adapter
+        fund, fund_source = us_edgar_live_adapter(ticker, fund)
+    else:
+        try:
+            from core.backtest import pit_fundamentals
+            from core.fundamentals_parity import log_schema_diff
+            _s, _f, pit_fund = pit_fundamentals(
+                ticker, market, str(df.index[-1].date()),
+                india_f_mode="pit_lagged")
+            log_schema_diff(ticker, market, fund, pit_fund)
+            fund_source = "yahoo_info+india_schema_diff_logged"
+        except Exception:
+            fund_source = "yahoo_info+india_schema_diff_failed"
     fac = factors(df)
     # Analyst pod: four independent agents in parallel. A failed agent
     # abstains with a neutral 50 report instead of crashing the scan;
@@ -117,7 +134,24 @@ def run_pipeline(ticker: str, market: str, llm=None,
         if out["action"] == "BUY" and pm["decision"] != "BUY":
             out["action"] = "HOLD"
             out["veto_reasons"] = out["veto_reasons"] + pm["reasons"]
+    from core.books import split_books
+    books = split_books(reports["fundamentals"]["score"],
+                        reports["technical"]["score"], candidate,
+                        out["action"], out["confidence"],
+                        out["veto_reasons"],
+                        debate_modifier=debate["debate_modifier"],
+                        swarm_quorum_met=swarm.get("quorum_met"))
     out.update({
+        "book_a": books["book_a"], "book_b": books["book_b"],
+        "overlay_delta_confidence": books["overlay_delta_confidence"],
+        "overlay_changed_action": books["overlay_changed_action"],
+        "overlay_reasons": books["overlay_reasons"],
+        "fund_source": fund_source,
+        "technical_score": reports["technical"]["score"],
+        "support": tech["support"], "resistance": tech["resistance"],
+        # Shared execution contract: fill next daily bar open.
+        "fill_timing": "next_open",
+        "signal_date": str(df.index[-1].date()),
         "fundamental_score": reports["fundamentals"]["score"],
         "technical_score": reports["technical"]["score"],
         "rsi": round(tech["rsi"], 1), "atr": round(tech["atr"], 4), "name": fund.get("shortName"),

@@ -219,22 +219,15 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
         # legacy keeps flat v1 slippage for reproducibility.
         slip = (_LEGACY_SLIPPAGE if legacy else
                 _MARKETS[market].slippage_for(t["adtv"])) * cost_mult
-        entry = float(df.Open.iloc[i + 1]) * (1 + slip)
+        from .execution import entry_fill, trader_levels
+        entry = entry_fill(float(df.Open.iloc[i + 1]), slip)
         if stop_mode == "live_support":
-            # agents.trader parity: wider of swing support / 2ATR,
-            # clamped to [0.5, 3]xATR below entry
-            raw_stop = min(t["support"], entry - 2 * t["atr"]) \
-                if t["support"] < entry else entry - 2 * t["atr"]
-            stop = max(entry - 3 * t["atr"],
-                       min(entry - 0.5 * t["atr"], raw_stop))
+            stop, live_target, risk = trader_levels(
+                entry, t["atr"], t["support"], t["resistance"])
         else:
-            stop = entry - 2 * t["atr"]
-        risk = entry - stop
-        # Live trader parity (agents/trader.py): target = resistance
-        # clamped [2R,3R]; RR gate uses this actual target even when
-        # exit variant is trail_only (target stored, trail exits).
-        live_target = min(max(t["resistance"], entry + 2 * risk),
-                          entry + 3 * risk)
+            stop = entry - 2 * t["atr"]; risk = entry - stop
+            live_target = min(max(t["resistance"], entry + 2 * risk),
+                              entry + 3 * risk)
         if variant == "full_target" and target_r_cap is None:
             target = entry + _EXIT.full_target_r * risk
         elif target_r_cap is None:
@@ -289,34 +282,37 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
         trail, risk = stop, entry - stop
         partial_done, partial_ret, remaining = False, 0.0, 1.0
         fee = (_LEGACY_FEES[market] if legacy else FEES[market]) * cost_mult
+        from .execution import evaluate_exit_bar, bar_from_row
         for j in range(i + 1, min(i + 1 + hold_days, len(df))):
-            bar = df.iloc[j]
-            # Stop BEFORE target/partial/thesis same bar (conservative).
-            if bar.Low <= trail:
-                exit_price = min(float(bar.Open), trail)
-                exit_day, reason = j, "stop"; break
-            if variant == "partial" and not partial_done and \
-                    bar.High >= entry + _EXIT.partial_r * risk:
-                pfill = (entry + _EXIT.partial_r * risk) * (1 - slip)
+            # Shared execution contract (core/execution.py): daily-bar
+            # OHLC, stop-first, gap-through=min(open,stop). Thesis
+            # red-flag/news is paper-only (no PIT archive); EMA50
+            # thesis + time-stop off in legacy, as before.
+            dec = evaluate_exit_bar(
+                {"entry": entry, "stop_loss": trail,
+                 "initial_stop": stop, "target": live_target,
+                 "atr": t["atr"], "variant": variant,
+                 "partial_done": partial_done},
+                bar_from_row(df.iloc[j]),
+                {"bars_held": j - i,
+                 "ema50": float(p["ema50"].iloc[j]),
+                 "thesis_ema50": bool(thesis_exit and not legacy),
+                 "time_stop_bars": 0 if legacy else ts_bars,
+                 "trail_atr": trail_atr,
+                 "trail_activate_r": trail_activate_r,
+                 "target_price": target})
+            act = dec["action"]
+            if act == "partial_target":
+                pfill = dec["raw_price"] * (1 - slip)
                 partial_ret = _EXIT.partial_frac * (pfill / entry - 1)
                 remaining = 1 - _EXIT.partial_frac
                 partial_done = True
-                trail = max(trail, entry)  # stop -> breakeven
-            elif variant == "full_target" and bar.High >= target:
-                exit_price, exit_day, reason = target, j, "target"; break
-            elif target != float("inf") and variant not in ("partial", "trail_only") and bar.High >= target:
-                exit_price, exit_day, reason = target, j, "target"; break
-            # Thesis exit: daily close below EMA50 (red-flag/news thesis
-            # is paper-only; no PIT daily archive in backtest).
-            if thesis_exit and not legacy and float(bar.Close) < float(p["ema50"].iloc[j]):
-                exit_price, exit_day, reason = float(bar.Close), j, "thesis_ema50"; break
-            # Structural time-stop: dead money <0.5R after N bars.
-            if (ts_bars and not legacy and (j - i) >= ts_bars
-                    and float(bar.Close) < entry + _EXIT.time_stop_min_r * risk):
-                exit_price, exit_day, reason = float(bar.Close), j, "time_stop"; break
-            if float(bar.Close) >= entry + trail_activate_r * risk:
-                t_atr = (_EXIT.partial_trail_atr if partial_done else trail_atr)
-                trail = max(trail, float(bar.Close) - t_atr * t["atr"])
+                trail = dec["new_stop"]
+                continue
+            if act != "none":
+                exit_price, exit_day, reason = dec["raw_price"], j, act
+                break
+            trail = dec["new_stop"]
         if exit_price is None:
             exit_day = min(i + hold_days, len(df) - 1)
             exit_price = float(df.Close.iloc[exit_day])
@@ -337,7 +333,13 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
                        "adtv": round(t["adtv"], 0),
                        "exit_variant": variant,
                        "partial_booked": partial_done,
-                       "fill_rule": "T_close->T+1_open+adtv_slip"})
+                       "fill_rule": "T_close->T+1_open+adtv_slip",
+                       "earnings_near_filing_cf": (
+                           __import__("core.fundamentals_parity",
+                                      fromlist=["entry_near_filing"])
+                           .entry_near_filing(
+                               ticker, str(df.index[i + 1].date()))
+                           if market == "US" and not legacy else None)})
         i = exit_day + 1
     wins = [t for t in trades if t["return_pct"] > 0]
     return {"ticker": ticker, "trades": len(trades),
@@ -384,7 +386,8 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
                      max_new_per_day: int = None,
                      dd_halt_pct: float = None,
                      sizing_equity_cap: float = None,
-                     live_clamps: bool = False) -> dict:
+                     live_clamps: bool = False,
+                     turbulence_blocked: dict = None) -> dict:
     """Real concurrent-position equity curve: 10% of equity per position
     (PM-style, max 9 concurrent = 90% gross cap), daily mark-to-market
     on closes, cash drag + exposure reported. Trades beyond the
@@ -437,6 +440,9 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
         opened_today = 0; risk_today = 0.0
         while pending and pending[0]["entry_day"] <= ds:
             tr = pending.pop(0)
+            if turbulence_blocked and turbulence_blocked.get(
+                    tr["entry_day"]):
+                skipped += 1; continue
             if len(positions) >= max_positions or halted:
                 skipped += 1; continue
             if max_new_per_day is not None \
@@ -484,12 +490,12 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
                     if cs and sum(cs) / len(cs) > _RISK.correlation_cap:
                         skipped += 1; continue
             if max_sector_pct is not None and sector_map:
-                sec = sector_map.get(tr["ticker"])
-                sec_val = sum(p["notional"] for p in positions
-                              if sector_map.get(p["ticker"]) == sec)
-                if sec and equity_now > 0 and \
-                        (sec_val + notional) / equity_now * 100 \
-                        > max_sector_pct:
+                from .clamps import sector_cap_reason
+                held_sec = [{"sector": sector_map.get(p["ticker"]),
+                             "value": p["notional"]} for p in positions]
+                if sector_cap_reason(held_sec, equity_now, notional,
+                                     sector_map.get(tr["ticker"]),
+                                     max_sector_pct):
                     skipped += 1; continue
             if notional <= 0:
                 skipped += 1; continue
@@ -507,7 +513,9 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
         prev_equity = mtm
         curve.append(round(mtm, 3))
         exposure.append((mtm - cash) / mtm * 100 if mtm else 0)
-    return {"curve": curve, "metrics": equity_metrics(curve),
+    return {"curve": curve, "curve_dates": [str(d.date()) for d in days],
+            "exposure_curve": exposure,
+            "metrics": equity_metrics(curve),
             "avg_exposure_pct": round(float(np.mean(exposure)), 1) if exposure else None,
             "skipped_concurrency_cap": skipped,
             "taken_trades": taken,
@@ -516,7 +524,7 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
 _EQUITY_KW = ("position_pct", "max_positions", "sizing_mode", "risk_pct",
               "max_position_pct", "sector_map", "max_sector_pct",
               "max_new_per_day", "dd_halt_pct", "sizing_equity_cap",
-              "live_clamps")
+              "live_clamps", "turbulence_blocked")
 
 def portfolio_backtest(frames: dict, market: str, index_df=None,
                        signal_start=None, **kw):

@@ -66,3 +66,14 @@ red-flag/news thesis paper-only, fill timing, snapshot vs intrabar
 exits, sector cap (no PIT sector map) + turbulence gate, earnings-48h
 veto (no PIT calendar), fundamentals source. Forward paper still
 0 closed real/market; review 13 Feb 2027. No tuning, no profit claim.
+
+## Gemini Phase A parity (30 Dec 2026, zero tuning)
+Shared execution contract (pending next-open paper fills, daily-bar
+OHLC exits stop-first gap-through), sector+turbulence clamps in sim,
+Book A/B logging, US EDGAR live adapter, India schema-diff log,
+earnings filing-date counterfactual, parity replay 0 diffs/40
+tickers last 30 bars. Baseline rerun: IN taken 334 PF1.59 +61.8%
+Sharpe0.76 DD15.21 DSR0.491; US taken 134 PF1.63 +26.0% Sharpe0.44
+DD16.15 DSR0.180. Gate still FAIL. Finding: DD-halt permanent
+lockout after 2022 in US sim (flat equity never resets) — strategy
+change to fix, not done. Detail docs/PHASE_A_PARITY.md.

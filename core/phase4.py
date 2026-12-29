@@ -90,8 +90,14 @@ def evaluate_market(frames, index_df, market):
                      signal_start=start)
         all_trades += r["detail"]
     oos, per_fold = select_oos_trades(all_trades, folds)
+    from .clamps import cached_sector_map, turbulence_blocked_dates
+    sector_map = cached_sector_map(list(frames))
+    turb_blocked = turbulence_blocked_dates(frames)
     eq = portfolio_equity(
         frames, oos, start, end, sizing_mode="risk",
+        sector_map=sector_map,
+        max_sector_pct=MARKETS[market].max_sector_pct,
+        turbulence_blocked=turb_blocked,
         risk_pct=RISK.risk_per_trade_pct,
         max_position_pct=MARKETS[market].max_position_pct,
         max_positions=MARKETS[market].max_positions,
@@ -114,6 +120,10 @@ def evaluate_market(frames, index_df, market):
         "strategy_equity": strat,
         "benchmark_index_bh": bench,
         "dsr_40trials": dsr_from_curve(eq["curve"]),
+        "sector_map_coverage": f"{sum(1 for v in sector_map.values() if v)}/{len(sector_map)} current cached sectors (not PIT)",
+        "turbulence_blocked_days": sum(1 for v in turb_blocked.values() if v),
+        "earnings_counterfactual": earnings_counterfactual(oos),
+        "baseline_risk": baseline_risk_metrics(eq, index_df),
         "beat_benchmark_risk_adjusted": bool(
             strat.get("sharpe") is not None
             and bench.get("sharpe") is not None
@@ -122,6 +132,63 @@ def evaluate_market(frames, index_df, market):
             >= (bench.get("total_return_pct") or 1e9)),
     }
 
+
+def baseline_risk_metrics(eq, index_df):
+    """Honest baseline extras: vol, beta vs index, Calmar, DD by
+    year, time-in-market. Frozen rules; measurement only."""
+    curve, dates = eq["curve"], eq.get("curve_dates") or []
+    strat = eq["metrics"]
+    out = {"volatility_pct": strat.get("volatility_pct"),
+           "time_in_market_avg_exposure_pct": eq.get("avg_exposure_pct"),
+           "calmar": (round(strat["cagr_pct"] / strat["max_drawdown_pct"], 3)
+                      if strat.get("cagr_pct") is not None
+                      and strat.get("max_drawdown_pct") else None)}
+    # beta: daily strat returns vs index returns on curve dates
+    try:
+        import pandas as pd
+        idx = index_df.Close
+        pairs = []
+        for i in range(1, len(curve)):
+            d0, d1 = dates[i - 1], dates[i]
+            v0, v1 = idx.asof(pd.Timestamp(d0)), idx.asof(pd.Timestamp(d1))
+            if v0 and v1 and v0 == v0 and v1 == v1:
+                pairs.append((curve[i] / curve[i - 1] - 1, v1 / v0 - 1))
+        if len(pairs) > 30:
+            ms = sum(a for a, _ in pairs) / len(pairs)
+            mi = sum(b for _, b in pairs) / len(pairs)
+            cov = sum((a - ms) * (b - mi) for a, b in pairs)
+            var = sum((b - mi) ** 2 for _, b in pairs)
+            out["beta_vs_index"] = round(cov / var, 3) if var else None
+            out["beta_pairs"] = len(pairs)
+    except Exception as e:
+        out["beta_vs_index"] = None
+        out["beta_error"] = type(e).__name__
+    # max DD within each calendar year (peak reset per year, labelled)
+    dd_by_year = {}
+    for date, val in zip(dates, curve):
+        y = date[:4]
+        peak, dd = dd_by_year.get(y, (val, 0.0))
+        peak = max(peak, val)
+        dd = max(dd, (peak - val) / peak * 100 if peak else 0)
+        dd_by_year[y] = (peak, dd)
+    out["max_dd_by_year_pct"] = {y: round(dd, 2)
+                                 for y, (_, dd) in sorted(dd_by_year.items())}
+    return out
+
+def earnings_counterfactual(trades):
+    """Live earnings-48h veto effect, historical approx: US entries
+    within 2d before an EDGAR 10-Q/K filing (cache only)."""
+    near = [t for t in trades if t.get("earnings_near_filing_cf")]
+    far = [t for t in trades
+           if t.get("earnings_near_filing_cf") is False]
+    unknown = [t for t in trades
+               if t.get("earnings_near_filing_cf") is None]
+    def agg(rows):
+        return {"trades": len(rows), **trade_metrics(rows)} if rows else \
+            {"trades": 0}
+    return {"near_filing_would_veto": agg(near), "clear": agg(far),
+            "unknown_no_edgar_cache": len(unknown),
+            "note": "filing date proxies earnings announcement"}
 
 def forward_paper(data_dir=None):
     """Closed REAL (shadow=0) paper trades per market. Shadow and
@@ -190,18 +257,20 @@ def parity_audit():
         "renormalises F/T 54/46, no historical N/S archive",
         "red-flag + severe-news thesis exit: paper only; backtest "
         "has no PIT daily news/red-flag archive",
-        "fill timing: paper fills at signal quote (NSE Yahoo ~15m "
-        "delayed, flagged) vs backtest T-close -> T+1 open",
-        "paper exits evaluated on scan price snapshots, not bar "
-        "high/low; backtest uses intrabar stop-before-target",
-        "live clamps still absent in backtest sim: sector cap "
-        "(no PIT sector map for core frames), turbulence gate "
-        "(no historical turbulence series wired); gross/daily-risk/"
-        "daily-loss/DD-reset/cooldown/guard/correlation now in sim",
-        "earnings-48h veto: live only (no PIT earnings calendar "
-        "in backtest); circuit veto now in backtest gates",
-        "fundamentals source differs: live current .info vs "
-        "backtest US EDGAR PIT / IN lagged-annual approx",
+        "fill timing: shared contract now (paper pending queue -> "
+        "next daily bar open; backtest T+1 open) BUT paper fills on "
+        "next SCAN's bar, so a missed scan day fills later than T+1; "
+        "pre-30Dec paper positions filled at signal quote",
+        "exits: shared daily-bar contract both engines; paper falls "
+        "back to labelled degenerate snapshot bar when no daily bar "
+        "is fetched, and red-flag/news thesis remains paper-only",
+        "sector cap in sim uses CURRENT cached sectors (not PIT); "
+        "turbulence sim universe = frames given vs live top-30 liquid",
+        "earnings-48h veto: live exact timestamp vs backtest "
+        "counterfactual filing-date proxy (US cache only, IN none)",
+        "fundamentals: US live now EDGAR PIT adapter (Yahoo keeps "
+        "sector/PE/earnings ts); IN live .info vs lagged-annual "
+        "approx, schema-diff logged, still not PIT",
     ]
     # Concrete DB schema gap: Phase-2 fill columns missing in a book
     # that has not opened a position since the migration code landed.

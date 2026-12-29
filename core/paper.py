@@ -19,7 +19,10 @@ _NEW_COLS = [("price_source", "TEXT"), ("quote_time", "TEXT"),
              ("config_hash", "TEXT"), ("idem_key", "TEXT"),
              ("f_score", "REAL"), ("t_score", "REAL"),
              ("n_score", "REAL"), ("s_score", "REAL"),
-             ("debate_modifier", "REAL"), ("data_quality", "TEXT")]
+             ("debate_modifier", "REAL"), ("data_quality", "TEXT"),
+             ("book_a_action", "TEXT"), ("book_a_confidence", "INT"),
+             ("book_b_action", "TEXT"), ("overlay_delta", "INT"),
+             ("overlay_changed", "INT"), ("fund_source", "TEXT")]
 
 def _db():
     os.makedirs(os.path.dirname(DB), exist_ok=True)
@@ -60,8 +63,10 @@ def record(sig: dict):
     c.execute("INSERT INTO signals(ts,market,ticker,action,entry,target,stop_loss,"
               "confidence,risk_reward,veto,price_source,quote_time,swarm_consensus,"
               "git_sha,config_hash,idem_key,f_score,t_score,n_score,s_score,"
-              "debate_modifier,data_quality) "
-              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              "debate_modifier,data_quality,book_a_action,"
+              "book_a_confidence,book_b_action,overlay_delta,"
+              "overlay_changed,fund_source) "
+              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
               (datetime.datetime.now().isoformat(), sig["market"], sig["ticker"],
                sig["action"], sig["entry"], sig["target"], sig["stop_loss"],
                min(85, sig["confidence"]), sig["risk_reward"],
@@ -77,7 +82,13 @@ def record(sig: dict):
                (agents.get("news") or {}).get("score"),
                (agents.get("sentiment") or {}).get("score"),
                (sig.get("debate") or {}).get("debate_modifier"),
-               "ok"))
+               "ok",
+               (sig.get("book_a") or {}).get("action"),
+               (sig.get("book_a") or {}).get("confidence"),
+               (sig.get("book_b") or {}).get("action"),
+               sig.get("overlay_delta_confidence"),
+               1 if sig.get("overlay_changed_action") else 0,
+               sig.get("fund_source")))
     c.commit(); c.close()
     return True
 

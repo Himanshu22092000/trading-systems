@@ -54,6 +54,11 @@ def _db(market):
       id INTEGER PRIMARY KEY, ts TEXT, equity REAL, cash REAL, note TEXT);
     CREATE TABLE IF NOT EXISTS shadow_equity(
       id INTEGER PRIMARY KEY, ts TEXT, equity REAL, cash REAL, note TEXT);
+    CREATE TABLE IF NOT EXISTS pending_entries(
+      id INTEGER PRIMARY KEY, idem_key TEXT UNIQUE, market TEXT,
+      ticker TEXT, signal_date TEXT, sector TEXT, sig_json TEXT,
+      status TEXT DEFAULT 'pending', created TEXT, filled_date TEXT,
+      result TEXT);
     CREATE TABLE IF NOT EXISTS rejections(
       id INTEGER PRIMARY KEY, ts TEXT, market TEXT, ticker TEXT,
       action TEXT, shadow INT, reason TEXT, confidence INT,
@@ -161,6 +166,25 @@ def consider_signal(sig, sector=None, prices=None, returns_map=None):
         return reject("turbulence_stress_gate")
     if sig.get("regime_blocked"):
         return reject(f"regime_gate:{sig.get('regime') or 'unknown'}")
+    if sig.get("fill_timing") == "next_open":
+        # Shared contract: signal close T -> fill open T+1. Queue;
+        # process_pending_entries fills on first later daily bar.
+        from .models import idempotency_key
+        sdate = sig.get("signal_date") or datetime.date.today().isoformat()
+        key = idempotency_key(market, sdate, sig["ticker"]) + \
+            (":shadow" if shadow else "")
+        c = _db(market)
+        cur = c.execute(
+            "INSERT OR IGNORE INTO pending_entries(idem_key,market,"
+            "ticker,signal_date,sector,sig_json,created) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (key, market, sig["ticker"], sdate, sector,
+             json.dumps(sig, default=str),
+             datetime.datetime.now().isoformat()))
+        c.commit(); c.close()
+        return {"opened": False, "pending": True, "shadow": shadow,
+                "reason": "pending_next_open" if cur.rowcount
+                else "duplicate_pending"}
     slip, fee_rt = _costs(market, adtv=sig.get("adtv"))
     fill_entry = round(sig["entry"] * (1 + slip), 4)
     equity = mark_to_market(market, prices or {}, shadow=shadow)["equity"]
@@ -223,7 +247,8 @@ def consider_signal(sig, sector=None, prices=None, returns_map=None):
     if dd["halted"]:
         return reject("drawdown_halt")
     from .models import idempotency_key
-    key = idempotency_key(market, datetime.date.today().isoformat(),
+    key = idempotency_key(market, sig.get("signal_date")
+                          or datetime.date.today().isoformat(),
                           sig["ticker"])
     # Shadow and real are separate books: same ticker/day may exist in
     # both, never twice in the same book.
@@ -249,7 +274,8 @@ def consider_signal(sig, sector=None, prices=None, returns_map=None):
                book_key, sig.get("price_source"), sig.get("quote_time"),
                sig.get("atr"), 1 if variant == "trail_only" else 0,
                sig["entry"], cost_amount, sig.get("adtv"), slip, now,
-               sig.get("price_source") or "signal_quote", delayed,
+               sig.get("fill_source") or sig.get("price_source")
+               or "signal_quote", delayed,
                sig["stop_loss"], sizing.quantity, 0, 0.0, variant))
     c.commit(); c.close()
     return {"opened": True, "shadow": shadow, "qty": sizing.quantity,
@@ -257,6 +283,59 @@ def consider_signal(sig, sector=None, prices=None, returns_map=None):
             "fill_entry": fill_entry, "cost_amount": cost_amount,
             "slippage": slip, "exit_variant": variant,
             "fill_time": now, "delayed_flag": bool(delayed)}
+
+def pending_entries(market, status="pending"):
+    c = _db(market)
+    rows = c.execute("SELECT idem_key,ticker,signal_date,sector,status,"
+                     "filled_date,result FROM pending_entries "
+                     "WHERE market=? AND status=? ORDER BY id",
+                     (market, status)).fetchall()
+    c.close()
+    return [{"idem_key": r[0], "ticker": r[1], "signal_date": r[2],
+             "sector": r[3], "status": r[4], "filled_date": r[5],
+             "result": r[6]} for r in rows]
+
+def process_pending_entries(market, bars, prices=None, returns_map=None):
+    """Fill queued signals at first daily bar AFTER signal_date:
+    entry = bar open + ADTV slippage (in consider_signal), levels
+    recomputed at fill from signal ATR/support/resistance, clamps
+    applied at fill (backtest equity-sim parity). bars:
+    {ticker: {date, open, high, low, close}}. Returns outcomes."""
+    from .execution import trader_levels
+    c = _db(market)
+    rows = c.execute("SELECT id,signal_date,sector,sig_json FROM "
+                     "pending_entries WHERE market=? AND "
+                     "status='pending' ORDER BY id", (market,)).fetchall()
+    c.close()
+    out = []
+    for pid, sdate, sector, sig_json in rows:
+        sig = json.loads(sig_json)
+        bar = (bars or {}).get(sig["ticker"])
+        if not bar or str(bar.get("date", ""))[:10] <= str(sdate)[:10]:
+            continue  # no later bar yet: stays pending, never same-day
+        fill_sig = {**sig, "fill_timing": "immediate",
+                    "signal_entry": sig["entry"], "entry": float(bar["open"]),
+                    "price_source": "next_open",
+                    "fill_source": "next_open",
+                    "quote_time": str(bar["date"])[:10],
+                    "quote_age_seconds": 0}
+        if sig.get("atr") and sig.get("support") and sig.get("resistance"):
+            stop, target, _ = trader_levels(fill_sig["entry"], sig["atr"],
+                                            sig["support"],
+                                            sig["resistance"])
+            fill_sig["stop_loss"], fill_sig["target"] = stop, target
+        res = consider_signal(fill_sig, sector=sector, prices=prices,
+                              returns_map=returns_map)
+        status = "filled" if res.get("opened") else "rejected"
+        c = _db(market)
+        c.execute("UPDATE pending_entries SET status=?,filled_date=?,"
+                  "result=? WHERE id=?",
+                  (status, str(bar["date"])[:10],
+                   json.dumps(res, default=str), pid))
+        c.commit(); c.close()
+        out.append({"ticker": sig["ticker"], "status": status,
+                    "fill_date": str(bar["date"])[:10], **res})
+    return out
 
 def close_position(market, pos_id, raw_exit_price, reason, qty_to_close=None):
     """Close (or partially close) at slipped fill; net P&L deducts
@@ -316,69 +395,61 @@ def _bars_held(opened, today=None):
     return days
 
 def check_exits(market, prices, contexts=None):
-    """Phase 2 exits, stop-before-target (conservative same-bar rule).
-    prices: {ticker: price}; contexts optional {ticker: {ema50,
-    red_flags, news_impact, bars_held, close}} for thesis/time exits.
-    Order: stop -> thesis (EMA50/red-flag/severe news) -> partial/full
-    target -> structural time-stop -> trailing-stop update."""
+    """Shared execution contract (core/execution.py): daily-bar OHLC
+    exits, stop-first, gap-through=min(open,stop), same cadence as
+    backtest. contexts[ticker] may carry bar={open,high,low,close}
+    (run.py supplies latest daily bar); without it the snapshot price
+    becomes a labelled degenerate bar. Thesis red-flag/news remains
+    paper-only (Book B overlay, no PIT archive)."""
+    from .execution import evaluate_exit_bar, snapshot_bar
     contexts = contexts or {}
     closed = []
     for shadow in (False, True):
         for p in open_positions(market, shadow=shadow):
             ctx = contexts.get(p["ticker"]) or {}
-            price = prices.get(p["ticker"], ctx.get("close"))
-            if price is None:
-                continue
+            bar = ctx.get("bar")
+            if bar is None:
+                price = prices.get(p["ticker"], ctx.get("close"))
+                if price is None:
+                    continue
+                bar = snapshot_bar(price)
             variant = p.get("exit_variant") or ("trail_only" if p.get("trail_only") else EXIT.variant)
-            initial_stop = p.get("initial_stop") or p["stop_loss"]
-            risk = p["entry"] - initial_stop
             bars = ctx.get("bars_held", _bars_held(p["opened"]))
-            if price <= p["stop_loss"]:
-                close_position(market, p["id"], min(price, p["stop_loss"]), "stop")
-                closed.append((p["ticker"], "stop", shadow)); continue
-            # Thesis / SELL triggers
-            thesis = None
-            if EXIT.thesis_ema50_exit and ctx.get("ema50") and price < ctx["ema50"]:
-                thesis = "thesis_ema50"
-            elif ctx.get("red_flags"):
-                thesis = "thesis_red_flag"
-            elif (ctx.get("news_impact") is not None and ctx["news_impact"] <= -3):
-                thesis = "thesis_severe_news"
-            if thesis:
-                close_position(market, p["id"], price, thesis)
-                closed.append((p["ticker"], thesis, shadow)); continue
-            # Partial booking: 50% at partial_r, stop -> breakeven,
-            # remainder trails tighter (partial_trail_atr) below.
-            if (variant == "partial" and not p.get("partial_done")
-                    and risk > 0 and p["qty"] >= 2
-                    and price >= p["entry"] + EXIT.partial_r * risk):
+            dec = evaluate_exit_bar(
+                {"entry": p["entry"], "stop_loss": p["stop_loss"],
+                 "initial_stop": p.get("initial_stop") or p["stop_loss"],
+                 "target": p["target"], "atr": p.get("atr"),
+                 "variant": variant, "partial_done": p.get("partial_done")},
+                bar,
+                {"bars_held": bars, "ema50": ctx.get("ema50"),
+                 "red_flags": ctx.get("red_flags"),
+                 "news_impact": ctx.get("news_impact")})
+            act = dec["action"]
+            if act == "partial_target" and p["qty"] >= 2:
                 part_qty = max(1, int(p["qty"] * EXIT.partial_frac))
-                close_position(market, p["id"], p["entry"] + EXIT.partial_r * risk,
+                close_position(market, p["id"], dec["raw_price"],
                                "partial_target", qty_to_close=part_qty)
+                new_stop = dec["new_stop"]
+                if p.get("atr"):
+                    new_stop = max(new_stop, bar["close"]
+                                   - EXIT.partial_trail_atr * p["atr"])
                 c = _db(market)
                 c.execute("UPDATE positions SET stop_loss=? WHERE id=?",
-                          (max(p["stop_loss"], p["entry"]), p["id"]))
-                c.commit(); c.close()
+                          (new_stop, p["id"])); c.commit(); c.close()
                 closed.append((p["ticker"], "partial_target", shadow))
-                p = {**p, "stop_loss": max(p["stop_loss"], p["entry"]),
-                     "partial_done": 1, "qty": p["qty"] - part_qty}
-            elif variant == "full_target" and price >= p["target"]:
-                close_position(market, p["id"], p["target"], "target")
-                closed.append((p["ticker"], "target", shadow)); continue
-            # Structural time-stop: dead money after N bars (<0.5R).
-            if (bars >= EXIT.time_stop_bars and risk > 0
-                    and price < p["entry"] + EXIT.time_stop_min_r * risk):
-                close_position(market, p["id"], price, "time_stop")
-                closed.append((p["ticker"], "time_stop", shadow)); continue
-            if p.get("atr"):
-                trail_atr = (EXIT.partial_trail_atr
-                             if variant == "partial" and p.get("partial_done")
-                             else TRAIL_ATR)
-                new_stop = max(p["stop_loss"], price - trail_atr * p["atr"])
-                if new_stop > p["stop_loss"]:
-                    c = _db(market)
-                    c.execute("UPDATE positions SET stop_loss=? WHERE id=?",
-                              (new_stop, p["id"])); c.commit(); c.close()
+                continue
+            if act not in ("none", "partial_target"):
+                close_position(market, p["id"], dec["raw_price"], act)
+                closed.append((p["ticker"], act, shadow)); continue
+            new_stop = dec.get("new_stop", p["stop_loss"])
+            if act == "partial_target" and p.get("atr"):
+                # qty<2 cannot partial-book whole shares; trail only.
+                new_stop = max(p["stop_loss"], bar["close"]
+                               - TRAIL_ATR * p["atr"])
+            if new_stop > p["stop_loss"]:
+                c = _db(market)
+                c.execute("UPDATE positions SET stop_loss=? WHERE id=?",
+                          (new_stop, p["id"])); c.commit(); c.close()
     return closed
 
 def mark_to_market(market, prices, note="", shadow=False):

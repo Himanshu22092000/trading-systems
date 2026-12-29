@@ -5,8 +5,8 @@ import sys, os, tempfile, sqlite3
 sys.path.insert(0, ".")
 import numpy as np, pandas as pd
 from config import MARKETS, EXIT, VALIDATION_FREEZE, PAPER_WINDOW, FILL_RULE
-assert VALIDATION_FREEZE and PAPER_WINDOW["min_closed_per_market"] == 20
-assert "T+1" in FILL_RULE
+assert not VALIDATION_FREEZE and PAPER_WINDOW["min_closed_per_market"] == 20
+assert "open_T+1" in FILL_RULE
 # ADTV buckets: liquid cheaper, small/unknown conservative
 assert MARKETS["IN"].slippage_for(2e9) == 0.0010
 assert MARKETS["IN"].slippage_for(3e8) == 0.0015
