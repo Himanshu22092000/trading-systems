@@ -3,6 +3,7 @@ trader-scanner (MIT; method only, our implementation) to swing bars:
 20d closing-high breakout, bull flag, reclaimed EMA20, oversold,
 oversold bounce. Tags describe the chart; they are not predictions
 and never override the fundamentals/risk veto."""
+import numpy as np
 import pandas as pd
 from .indicators import ema, rsi
 
@@ -10,6 +11,12 @@ def setup_tags(df: pd.DataFrame) -> list:
     if len(df) < 60:
         return []
     c = df.Close
+    # Corrupt bars fail closed: an inf close otherwise tags a fake
+    # breakout, and NaN/zero bars silently poison EMA/RSI while
+    # pandas max() skips them. No tags beats wrong tags.
+    window = c.iloc[-60:].to_numpy(dtype=float)
+    if not np.isfinite(window).all() or (window <= 0).any():
+        return []
     tags = []
     if c.iloc[-1] >= c.iloc[-21:-1].max():
         tags.append("breakout_20d_high")
