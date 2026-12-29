@@ -34,10 +34,16 @@ signal record (git sha + config hash + F/T/N/S) → paper ledger with
 idempotency keys + capped shadow book for vetoed signals. Phase 1:
 paper/backtest cost parity (IN 0.42% RT, US 0.85% RT incl. FX),
 rejection log, daily equity snapshots, signal outcome statuses,
-regime/daily-loss/drawdown-reset gates wired live.
+regime/daily-loss/drawdown-reset gates wired live. Gemini gaps +
+Phase 2 (29 Dec): ADTV-bucketed slippage, fill-timing parity/metadata,
+validation freeze on self-improvement crons, paper window extended to
+20 closed/market or 6 weeks (review 13 Feb 2027), exit variants
+trail/full-target/partial + structural time-stop + thesis exits A/B
+tested — default trail_only/ts30, EMA50 thesis off by evidence.
+See docs/PHASE2_EXITS.md. Still NOT proven vs buy-hold.
 
 Confidence = 0.35F + 0.30T + 0.20N + 0.15S, divergence penalty,
-debate ±10, −10/stale feed, **capped at 85**. Massive buying alone
+debate ±10, −10/stale feed, **capped at 74** (Phase 3 calibration). Massive buying alone
 never qualifies: the fundamentals gate is absolute.
 
 **Agent swarm** (`core/swarm.py`, `docs/SWARM.md`): sector pods fan

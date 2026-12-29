@@ -1,10 +1,15 @@
-# Paper-test goal (Hermes-style explicit success/failure criteria).
-# Defaults are ASSUMPTIONS set 25 Dec 2026 — user can change any value.
-# Window: 28 Dec 2026 - 8 Jan 2027 market-open days, paper only.
-target_return_pct: 3.0        # over the 2-week window, per market book
+# Paper-test goal. Extended 29 Dec 2026 (Gemini gap fix): 11 days cannot
+# yield 20 closed swing trades; exits must NOT be warped to hit count.
+# Window: 28 Dec 2026 until 20 closed trades per market OR 6 weeks,
+# whichever is LATER; hard review 13 Feb 2027.
+window_start: 2026-12-28
+min_weeks: 6
+review_date: 2027-02-13
+target_return_pct: 3.0
 max_drawdown_pct: 8.0
-min_sharpe: 0.5               # annualised from daily equity snapshots
+min_sharpe: 0.5
 reflection_every_closed_trades: 10
-min_closed_trades_to_judge: 20  # below this, verdict = insufficient data
-success: return >= target AND drawdown <= max AND sharpe >= min
+min_closed_trades_to_judge: 20  # per market; below = insufficient data
+validation_freeze: true  # no autonomous strategy mutation until Phase 4/user unfreezes
+success: return >= target AND drawdown <= max AND sharpe >= min AND closed >= 20/market
 failure: drawdown > max OR (enough trades AND return < 0)

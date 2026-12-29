@@ -74,7 +74,12 @@ def cmd_scan(market, full=True, as_json=False, record_signals=True, top=40):
                             ohlcv(p["ticker"]).Close.iloc[-1])
                     except Exception:
                         pass
-            exited = portfolio.check_exits(market, exit_prices)
+            contexts = {r["ticker"]: {"ema50": r.get("ema50"),
+                        "red_flags": r.get("red_flags"),
+                        "close": r.get("entry")}
+                        for r in results if r.get("ticker")}
+            exited = portfolio.check_exits(market, exit_prices,
+                                           contexts=contexts)
             if exited:
                 print("exits first:", exited)
         held_tks = [p["ticker"] for p in portfolio.open_positions(market)]

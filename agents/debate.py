@@ -36,7 +36,7 @@ def bull_bear_debate(reports: dict, committee: dict, llm=None) -> dict:
                            if f["score"] < 55 else
                            "Quality + trend agree; dip risk is sizing, not thesis."),
          "bear_rebuttal": ("Valuation/tail-risk votes cap conviction; "
-                           "confidence is capped at 85 by design.")},
+                           "confidence is capped at 74 by design (Phase 3 calibration).")},
     ]
     net = bull_strength - bear_strength
     # Anchored on the persona committee (original calibration); bull/bear

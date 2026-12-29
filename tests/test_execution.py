@@ -29,7 +29,7 @@ first = pf.consider_signal(buy, sector="Tech")
 second = pf.consider_signal(buy, sector="Tech")
 assert first["opened"] and not second["opened"], (first, second)
 vetoed = {"market": "US", "ticker": "BBB", "action": "HOLD", "entry": 50,
-          "target": 65, "stop_loss": 45, "veto_reasons": ["negative_fcf"]}
+          "target": 65, "stop_loss": 45, "veto_reasons": ["negative_fcf"], "exit_variant": "full_target"}
 shadow = pf.consider_signal(vetoed, sector="Tech")
 assert shadow["opened"] and shadow["shadow"]
 closed = pf.check_exits("US", {"AAA": 94, "BBB": 66})  # stop / target hits

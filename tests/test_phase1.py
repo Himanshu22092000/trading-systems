@@ -23,7 +23,7 @@ close = np.concatenate([np.linspace(50, 150, 300), np.full(100, 150.0)])
 df = pd.DataFrame({"Open": close, "High": close * 1.02, "Low": close * 0.98,
                    "Close": close, "Volume": np.full(n, 1e7)},
                   index=pd.date_range("2023-01-01", periods=n, freq="B"))
-for mkt, expect in (("US", 0.85), ("IN", 0.42)):
+for mkt, expect in (("US", 0.75), ("IN", 0.32)):  # ADTV ~1.1bn = top bucket
     r = backtest(df, "TEST", mkt, fundamental_score=80)
     if r["detail"]:
         assert abs(r["detail"][0]["cost_pct"] - expect) < 1e-9, (mkt, r["detail"][0])
@@ -57,11 +57,11 @@ with tempfile.TemporaryDirectory() as tmp:
     paper.DB = os.path.join(tmp, "paper.db")
     # 4. Paper fill costs: entry slipped up, exit slipped down, fees in net
     r = pf.consider_signal(buy("AAA.NS"), sector="Tech")
-    assert r["opened"] and abs(r["fill_entry"] - 100.15) < 1e-9, r
+    assert r["opened"] and abs(r["fill_entry"] - 100.30) < 1e-9, r  # unknown ADTV conservative
     assert r["cost_amount"] > 0
     pos = pf.open_positions("IN")[0]
     net = pf.close_position("IN", pos["id"], 110.0, "target")
-    expect = pos["qty"] * (110 * (1 - 0.0015) - 100.15) - r["cost_amount"]
+    expect = pos["qty"] * (110 * (1 - 0.0030) - 100.30) - r["cost_amount"]
     assert abs(net - round(expect, 2)) < 0.02, (net, expect)
     assert net < pos["qty"] * 10  # strictly worse than zero-cost
 

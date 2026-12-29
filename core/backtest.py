@@ -29,7 +29,7 @@ from .engine import Scores, Candidate, signal
 # SLIPPAGE = per side. Totals: IN 0.42% RT, US 0.85% RT.
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from config import MARKETS as _MARKETS, RISK as _RISK
+from config import MARKETS as _MARKETS, RISK as _RISK, EXIT as _EXIT
 SLIPPAGE = {k: v.slippage for k, v in _MARKETS.items()}
 FEES = {k: v.fee_round_trip + v.fx_round_trip for k, v in _MARKETS.items()}
 _LEGACY_SLIPPAGE, _LEGACY_FEES = 0.0015, {"IN": 0.0012, "US": 0.0005}
@@ -133,14 +133,14 @@ def _t_score(p: dict, i: int, t: dict, factor_mode: str = "live") -> float:
 def hist_confidence(f_score: float, t_score: float,
                     debate_modifier: float = 0.0) -> int:
     """N/S unavailable in history: renormalise 35F/30T -> 54/46,
-    same divergence penalty and 85 cap as live. debate_modifier is
+    same divergence penalty and confidence cap as live. debate_modifier is
     the live bull/bear tilt (committee-anchored); 0 = pre-swarm v2."""
     raw = 0.54 * f_score + 0.46 * t_score
     div = abs(t_score - f_score)
     if div > 35:
         raw -= 0.30 * (div - 35)
     raw += max(-10.0, min(10.0, debate_modifier))
-    return max(0, min(85, round(raw)))
+    return max(0, min(_RISK.confidence_cap, round(raw)))
 
 def _swarm_check(ticker, f_score, t_score, flags, fund, fac):
     """Historical swarm quorum (live parity): analyst votes F/T only
@@ -184,7 +184,9 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
              factor_mode: str = "live", stop_mode: str = "live_support",
              target_r_floor: float = 2.0, target_r_cap: float = None,
              regime_ema: int = 50, require_above_ema50: bool = True,
-             india_f_mode: str = "pit_lagged") -> dict:
+             india_f_mode: str = "pit_lagged",
+             exit_variant: str = None, time_stop_bars: int = None,
+             thesis_exit: bool = None) -> dict:
     """Options exist for walk-forward variant evidence; defaults are the
     merged v3 system (25 Dec 2026: PR#1 uncapped trailing exit 120d +
     local dividend-adjusted bars, daily scan, live-support stop parity,
@@ -205,11 +207,17 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
     if signal_start is not None:
         i = max(i, int(df.index.searchsorted(signal_start))
                 if isinstance(signal_start, str) else int(signal_start))
-    slip = (_LEGACY_SLIPPAGE if legacy else SLIPPAGE[market]) * cost_mult
+    variant = "trail_only" if legacy else (exit_variant or _EXIT.variant)
+    if thesis_exit is None: thesis_exit = _EXIT.thesis_ema50_exit
+    ts_bars = _EXIT.time_stop_bars if time_stop_bars is None else time_stop_bars
     while i < len(df) - 1:
         t = _tech_at(p, i)
         if any(math.isnan(x) for x in t.values()):
             i += scan_step; continue
+        # ADTV-bucketed slippage parity with paper (config.py buckets);
+        # legacy keeps flat v1 slippage for reproducibility.
+        slip = (_LEGACY_SLIPPAGE if legacy else
+                _MARKETS[market].slippage_for(t["adtv"])) * cost_mult
         entry = float(df.Open.iloc[i + 1]) * (1 + slip)
         if stop_mode == "live_support":
             # agents.trader parity: wider of swing support / 2ATR,
@@ -221,8 +229,10 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
         else:
             stop = entry - 2 * t["atr"]
         risk = entry - stop
-        if target_r_cap is None:
-            target = float("inf")  # PR#1 uncapped: trail decides exit
+        if variant == "full_target" and target_r_cap is None:
+            target = entry + _EXIT.full_target_r * risk
+        elif target_r_cap is None:
+            target = float("inf")  # trail decides exit
         else:
             target = min(max(t["resistance"],
                              entry + target_r_floor * risk),
@@ -271,20 +281,40 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
             i += scan_step; continue
         exit_price, exit_day, reason = None, None, "time"
         trail, risk = stop, entry - stop
+        partial_done, partial_ret, remaining = False, 0.0, 1.0
+        fee = (_LEGACY_FEES[market] if legacy else FEES[market]) * cost_mult
         for j in range(i + 1, min(i + 1 + hold_days, len(df))):
             bar = df.iloc[j]
+            # Stop BEFORE target/partial/thesis same bar (conservative).
             if bar.Low <= trail:
-                # Realistic gap-down fill: if market opens below stop, exit at open
                 exit_price = min(float(bar.Open), trail)
                 exit_day, reason = j, "stop"; break
-            if bar.High >= target:
+            if variant == "partial" and not partial_done and \
+                    bar.High >= entry + _EXIT.partial_r * risk:
+                pfill = (entry + _EXIT.partial_r * risk) * (1 - slip)
+                partial_ret = _EXIT.partial_frac * (pfill / entry - 1)
+                remaining = 1 - _EXIT.partial_frac
+                partial_done = True
+                trail = max(trail, entry)  # stop -> breakeven
+            elif variant == "full_target" and bar.High >= target:
                 exit_price, exit_day, reason = target, j, "target"; break
+            elif target != float("inf") and variant not in ("partial", "trail_only") and bar.High >= target:
+                exit_price, exit_day, reason = target, j, "target"; break
+            # Thesis exit: daily close below EMA50 (red-flag/news thesis
+            # is paper-only; no PIT daily archive in backtest).
+            if thesis_exit and not legacy and float(bar.Close) < float(p["ema50"].iloc[j]):
+                exit_price, exit_day, reason = float(bar.Close), j, "thesis_ema50"; break
+            # Structural time-stop: dead money <0.5R after N bars.
+            if (ts_bars and not legacy and (j - i) >= ts_bars
+                    and float(bar.Close) < entry + _EXIT.time_stop_min_r * risk):
+                exit_price, exit_day, reason = float(bar.Close), j, "time_stop"; break
             if float(bar.Close) >= entry + trail_activate_r * risk:
-                trail = max(trail, float(bar.Close) - trail_atr * t["atr"])
+                t_atr = (_EXIT.partial_trail_atr if partial_done else trail_atr)
+                trail = max(trail, float(bar.Close) - t_atr * t["atr"])
         if exit_price is None:
             exit_day = min(i + hold_days, len(df) - 1)
             exit_price = float(df.Close.iloc[exit_day])
-        ret = (exit_price * (1 - slip) / entry - 1) - (_LEGACY_FEES[market] if legacy else FEES[market]) * cost_mult
+        ret = partial_ret + remaining * (exit_price * (1 - slip) / entry - 1) - fee
         trades.append({"ticker": ticker,
                        "entry_day": str(df.index[i + 1].date()),
                        "exit_day": str(df.index[exit_day].date()),
@@ -295,7 +325,12 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
                        "confidence": conf, "f_score": round(f_score, 1),
                        "t_score": round(t_score, 1),
                        "hold_bars": exit_day - i,
-                       "cost_pct": round((2 * slip + (_LEGACY_FEES[market] if legacy else FEES[market]) * cost_mult) * 100, 3)})
+                       "cost_pct": round((2 * slip + fee) * 100, 3),
+                       "slippage_pct": round(slip * 100, 3),
+                       "adtv": round(t["adtv"], 0),
+                       "exit_variant": variant,
+                       "partial_booked": partial_done,
+                       "fill_rule": "T_close->T+1_open+adtv_slip"})
         i = exit_day + 1
     wins = [t for t in trades if t["return_pct"] > 0]
     return {"ticker": ticker, "trades": len(trades),

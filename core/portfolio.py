@@ -22,7 +22,7 @@ SQLite, separate file per market. No broker orders anywhere.
 """
 import os, sys, sqlite3, datetime, json
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from config import MARKETS, RISK
+from config import MARKETS, RISK, EXIT
 from .risk import (position_size, exposure_check, drawdown_state,
                    daily_risk_budget, correlation_check,
                    cooldown_check, stoploss_guard, daily_loss_halt)
@@ -34,7 +34,12 @@ TRAIL_ATR = RISK.trail_atr  # keep in sync with backtest default
 _POSITION_COLS = (("idem_key", "TEXT"), ("price_source", "TEXT"),
                   ("quote_time", "TEXT"), ("atr", "REAL"),
                   ("trail_only", "INT"), ("signal_entry", "REAL"),
-                  ("cost_amount", "REAL"), ("net_pnl", "REAL"))
+                  ("cost_amount", "REAL"), ("net_pnl", "REAL"),
+                  ("adtv", "REAL"), ("slippage", "REAL"),
+                  ("fill_time", "TEXT"), ("fill_source", "TEXT"),
+                  ("delayed_flag", "INT"), ("initial_stop", "REAL"),
+                  ("initial_qty", "INT"), ("partial_done", "INT"),
+                  ("partial_pnl", "REAL"), ("exit_variant", "TEXT"))
 
 def _db(market):
     os.makedirs(DATA, exist_ok=True)
@@ -61,15 +66,22 @@ def _db(market):
     c.commit()
     return c
 
-def _costs(market):
+def _costs(market, adtv=None, stored_slippage=None):
+    """ADTV-bucketed slippage (config.py); stored per-position slippage
+    wins on exit so entry/exit use the same bucket as backtest."""
     m = MARKETS[market]
-    return m.slippage, m.fee_round_trip + m.fx_round_trip
+    slip = stored_slippage if stored_slippage is not None else m.slippage_for(adtv)
+    return slip, m.fee_round_trip + m.fx_round_trip
 
 def open_positions(market, shadow=False):
     c = _db(market)
     cols = [r[1] for r in c.execute("PRAGMA table_info(positions)")]
     extra = [col for col in ("atr", "trail_only", "signal_entry",
-                             "cost_amount", "idem_key") if col in cols]
+                             "cost_amount", "idem_key", "adtv", "slippage",
+                             "fill_time", "fill_source", "delayed_flag",
+                             "initial_stop", "initial_qty", "partial_done",
+                             "partial_pnl", "exit_variant", "price_source",
+                             "quote_time") if col in cols]
     extra_sql = ("," + ",".join(extra)) if extra else ""
     rows = c.execute(f"SELECT id,ticker,sector,qty,entry,target,stop_loss,opened{extra_sql} "
                      "FROM positions WHERE status='open' AND shadow=?",
@@ -94,9 +106,11 @@ def _realised(market, shadow=False):
     return total
 
 def cash(market, shadow=False):
-    spent = sum(p["qty"] * p["entry"]
-                for p in open_positions(market, shadow=shadow))
-    return round(CAPITAL[market] - spent + _realised(market, shadow), 2)
+    pos = open_positions(market, shadow=shadow)
+    spent = sum(p["qty"] * p["entry"] for p in pos)
+    partial = sum(p.get("partial_pnl") or 0 for p in pos)
+    return round(CAPITAL[market] - spent + _realised(market, shadow)
+                 + partial, 2)
 
 def _log_rejection(market, sig, shadow, reason):
     try:
@@ -147,7 +161,7 @@ def consider_signal(sig, sector=None, prices=None, returns_map=None):
         return reject("turbulence_stress_gate")
     if sig.get("regime_blocked"):
         return reject(f"regime_gate:{sig.get('regime') or 'unknown'}")
-    slip, fee_rt = _costs(market)
+    slip, fee_rt = _costs(market, adtv=sig.get("adtv"))
     fill_entry = round(sig["entry"] * (1 + slip), 4)
     equity = mark_to_market(market, prices or {}, shadow=shadow)["equity"]
     # Sizing equity is capped at virtual capital so a legacy over-cap
@@ -220,68 +234,147 @@ def consider_signal(sig, sector=None, prices=None, returns_map=None):
         c.close()
         return reject("duplicate_idempotency_key")
     cost_amount = round(sizing.position_value * fee_rt, 2)
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    delayed = 1 if (sig.get("price_source") == "yahoo_1m" and
+                    (market == "IN" or (sig.get("quote_age_seconds") or 0) > 120)) else 0
+    variant = sig.get("exit_variant") or EXIT.variant
     c.execute("INSERT INTO positions(ticker,sector,qty,entry,target,stop_loss,"
               "opened,shadow,idem_key,price_source,quote_time,atr,trail_only,"
-              "signal_entry,cost_amount) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              "signal_entry,cost_amount,adtv,slippage,fill_time,fill_source,"
+              "delayed_flag,initial_stop,initial_qty,partial_done,partial_pnl,"
+              "exit_variant) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
               (sig["ticker"], sector, sizing.quantity, fill_entry,
                sig["target"], sig["stop_loss"],
                datetime.datetime.now().isoformat(), 1 if shadow else 0,
                book_key, sig.get("price_source"), sig.get("quote_time"),
-               sig.get("atr"), 1 if sig.get("trail_only") else 0,
-               sig["entry"], cost_amount))
+               sig.get("atr"), 1 if variant == "trail_only" else 0,
+               sig["entry"], cost_amount, sig.get("adtv"), slip, now,
+               sig.get("price_source") or "signal_quote", delayed,
+               sig["stop_loss"], sizing.quantity, 0, 0.0, variant))
     c.commit(); c.close()
     return {"opened": True, "shadow": shadow, "qty": sizing.quantity,
             "value": sizing.position_value, "risk": sizing.risk_amount,
-            "fill_entry": fill_entry, "cost_amount": cost_amount}
+            "fill_entry": fill_entry, "cost_amount": cost_amount,
+            "slippage": slip, "exit_variant": variant,
+            "fill_time": now, "delayed_flag": bool(delayed)}
 
-def close_position(market, pos_id, raw_exit_price, reason):
-    """Close at slipped fill; net P&L deducts round-trip fees/FX.
-    Returns net P&L (or None if position not found/open)."""
-    slip, fee_rt = _costs(market)
+def close_position(market, pos_id, raw_exit_price, reason, qty_to_close=None):
+    """Close (or partially close) at slipped fill; net P&L deducts
+    round-trip fees/FX allocated pro-rata. Stored ADTV slippage bucket
+    is reused. Returns net P&L for the closed quantity."""
     c = _db(market)
-    row = c.execute("SELECT qty,entry,cost_amount,ticker,shadow,idem_key "
-                    "FROM positions WHERE id=? AND status='open'",
+    cols = [r[1] for r in c.execute("PRAGMA table_info(positions)")]
+    sel = "qty,entry,cost_amount,ticker,shadow,idem_key"
+    if "slippage" in cols: sel += ",slippage,partial_pnl"
+    row = c.execute(f"SELECT {sel} FROM positions WHERE id=? AND status='open'",
                     (pos_id,)).fetchone()
     if not row:
         c.close(); return None
-    qty, entry, cost, ticker, shadow, idem = row
+    qty, entry, cost, ticker, shadow, idem = row[:6]
+    stored_slip = row[6] if len(row) > 6 else None
+    partial_pnl = (row[7] or 0) if len(row) > 7 else 0
+    slip, fee_rt = _costs(market, stored_slippage=stored_slip)
+    close_qty = qty if qty_to_close is None else max(1, min(qty, int(qty_to_close)))
     exit_fill = round(raw_exit_price * (1 - slip), 4)
     if cost is None:
         cost = round(qty * entry * fee_rt, 2)
-    net = round(qty * (exit_fill - entry) - cost, 2)
+    alloc_cost = round(cost * close_qty / qty, 2) if qty else cost
+    net = round(close_qty * (exit_fill - entry) - alloc_cost, 2)
+    if close_qty < qty:
+        # Partial booking: realise alloc P&L, shrink position, keep the
+        # remainder's share of fees for its eventual exit.
+        c.execute("UPDATE positions SET qty=?,cost_amount=?,partial_done=1,"
+                  "partial_pnl=? WHERE id=?",
+                  (qty - close_qty, round(cost - alloc_cost, 2),
+                   round(partial_pnl + net, 2), pos_id))
+        c.commit(); c.close()
+        return net
+    net_total = round(net + partial_pnl, 2)
     c.execute("UPDATE positions SET status='closed',exit=?,closed=?,"
               "reason=?,cost_amount=?,net_pnl=? WHERE id=?",
               (exit_fill, datetime.datetime.now().isoformat(), reason,
-               cost, net, pos_id))
+               cost, net_total, pos_id))
     c.commit(); c.close()
-    # Signal outcome sync (paper.db): closed_win/loss/expired.
     try:
         from .paper import sync_signal_outcomes
         sync_signal_outcomes()
     except Exception:
         pass
-    return net
+    return net_total
 
-def check_exits(market, prices):
-    """Close paper positions whose stop/target was hit at latest price.
-    Stop checked first (conservative, same-bar rule). Fills are slipped
-    and net of fees via close_position."""
+def _bars_held(opened, today=None):
+    try:
+        start = datetime.date.fromisoformat(str(opened)[:10])
+    except Exception:
+        return 0
+    end = today or datetime.date.today()
+    days, d = 0, start
+    while d < end:
+        d += datetime.timedelta(days=1)
+        if d.weekday() < 5:
+            days += 1
+    return days
+
+def check_exits(market, prices, contexts=None):
+    """Phase 2 exits, stop-before-target (conservative same-bar rule).
+    prices: {ticker: price}; contexts optional {ticker: {ema50,
+    red_flags, news_impact, bars_held, close}} for thesis/time exits.
+    Order: stop -> thesis (EMA50/red-flag/severe news) -> partial/full
+    target -> structural time-stop -> trailing-stop update."""
+    contexts = contexts or {}
     closed = []
     for shadow in (False, True):
         for p in open_positions(market, shadow=shadow):
-            price = prices.get(p["ticker"])
+            ctx = contexts.get(p["ticker"]) or {}
+            price = prices.get(p["ticker"], ctx.get("close"))
             if price is None:
                 continue
+            variant = p.get("exit_variant") or ("trail_only" if p.get("trail_only") else EXIT.variant)
+            initial_stop = p.get("initial_stop") or p["stop_loss"]
+            risk = p["entry"] - initial_stop
+            bars = ctx.get("bars_held", _bars_held(p["opened"]))
             if price <= p["stop_loss"]:
-                # Gap-down: raw fill at actual lower price, then slippage
-                close_position(market, p["id"],
-                               min(price, p["stop_loss"]), "stop")
-                closed.append((p["ticker"], "stop", shadow))
-            elif (not p.get("trail_only")) and price >= p["target"]:
+                close_position(market, p["id"], min(price, p["stop_loss"]), "stop")
+                closed.append((p["ticker"], "stop", shadow)); continue
+            # Thesis / SELL triggers
+            thesis = None
+            if EXIT.thesis_ema50_exit and ctx.get("ema50") and price < ctx["ema50"]:
+                thesis = "thesis_ema50"
+            elif ctx.get("red_flags"):
+                thesis = "thesis_red_flag"
+            elif (ctx.get("news_impact") is not None and ctx["news_impact"] <= -3):
+                thesis = "thesis_severe_news"
+            if thesis:
+                close_position(market, p["id"], price, thesis)
+                closed.append((p["ticker"], thesis, shadow)); continue
+            # Partial booking: 50% at partial_r, stop -> breakeven,
+            # remainder trails tighter (partial_trail_atr) below.
+            if (variant == "partial" and not p.get("partial_done")
+                    and risk > 0 and p["qty"] >= 2
+                    and price >= p["entry"] + EXIT.partial_r * risk):
+                part_qty = max(1, int(p["qty"] * EXIT.partial_frac))
+                close_position(market, p["id"], p["entry"] + EXIT.partial_r * risk,
+                               "partial_target", qty_to_close=part_qty)
+                c = _db(market)
+                c.execute("UPDATE positions SET stop_loss=? WHERE id=?",
+                          (max(p["stop_loss"], p["entry"]), p["id"]))
+                c.commit(); c.close()
+                closed.append((p["ticker"], "partial_target", shadow))
+                p = {**p, "stop_loss": max(p["stop_loss"], p["entry"]),
+                     "partial_done": 1, "qty": p["qty"] - part_qty}
+            elif variant == "full_target" and price >= p["target"]:
                 close_position(market, p["id"], p["target"], "target")
-                closed.append((p["ticker"], "target", shadow))
-            elif p.get("atr"):
-                new_stop = max(p["stop_loss"], price - TRAIL_ATR * p["atr"])
+                closed.append((p["ticker"], "target", shadow)); continue
+            # Structural time-stop: dead money after N bars (<0.5R).
+            if (bars >= EXIT.time_stop_bars and risk > 0
+                    and price < p["entry"] + EXIT.time_stop_min_r * risk):
+                close_position(market, p["id"], price, "time_stop")
+                closed.append((p["ticker"], "time_stop", shadow)); continue
+            if p.get("atr"):
+                trail_atr = (EXIT.partial_trail_atr
+                             if variant == "partial" and p.get("partial_done")
+                             else TRAIL_ATR)
+                new_stop = max(p["stop_loss"], price - trail_atr * p["atr"])
                 if new_stop > p["stop_loss"]:
                     c = _db(market)
                     c.execute("UPDATE positions SET stop_loss=? WHERE id=?",
@@ -291,7 +384,7 @@ def check_exits(market, prices):
 def mark_to_market(market, prices, note="", shadow=False):
     """Equity at net liquidation value: holdings marked at slipped
     exit price minus accrued round-trip fees/FX."""
-    slip, fee_rt = _costs(market)
+    _, fee_rt = _costs(market)
     positions = open_positions(market, shadow=shadow)
     holdings_value = 0.0
     for p in positions:
@@ -299,6 +392,8 @@ def mark_to_market(market, prices, note="", shadow=False):
         cost = p.get("cost_amount")
         if cost is None:
             cost = p["qty"] * p["entry"] * fee_rt
+        slip = p.get("slippage")
+        if slip is None: slip = MARKETS[market].slippage_for(p.get("adtv"))
         holdings_value += p["qty"] * price * (1 - slip) - cost
     c_now = cash(market, shadow=shadow)
     equity = round(c_now + holdings_value, 2)
@@ -333,13 +428,15 @@ def equity_curve(market, shadow=False):
 
 def shadow_report(market, prices):
     """Net-of-cost P&L of vetoed signals, to audit veto value."""
-    slip, fee_rt = _costs(market)
+    _, fee_rt = _costs(market)
     out = []
     for p in open_positions(market, shadow=True):
         price = prices.get(p["ticker"], p["entry"])
         cost = p.get("cost_amount")
         if cost is None:
             cost = p["qty"] * p["entry"] * fee_rt
+        slip = p.get("slippage")
+        if slip is None: slip = MARKETS[market].slippage_for(p.get("adtv"))
         net = p["qty"] * (price * (1 - slip) - p["entry"]) - cost
         out.append({"ticker": p["ticker"], "entry": p["entry"],
                     "price": price,

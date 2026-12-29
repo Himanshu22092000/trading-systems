@@ -179,13 +179,13 @@ with tempfile.TemporaryDirectory() as tmp:
         assert res_c["opened"], res_c
 
         # Gap-down stop fills at market price (85), not stop (90),
-        # then Phase 1 exit slippage: 85 * (1 - 0.0015)
+        # then Phase 1 exit slippage: 85 * (1 - 0.0030)  # unknown ADTV conservative bucket
         closed = portfolio.check_exits("IN", {"AAA.NS": 85.0})
         assert ("AAA.NS", "stop", False) in closed
         c = portfolio._db("IN")
         ex_price = c.execute("SELECT exit FROM positions WHERE ticker='AAA.NS'").fetchone()[0]
         c.close()
-        assert abs(ex_price - 85.0 * (1 - 0.0015)) < 1e-9, ex_price
+        assert abs(ex_price - 85.0 * (1 - 0.0030)) < 1e-9, ex_price
     finally:
         portfolio.DATA = orig_data
 
