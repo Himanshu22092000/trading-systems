@@ -14,8 +14,13 @@ def rank_ic_series(factor_by_date: dict, forward_by_date: dict) -> dict:
     for date in sorted(factor_by_date):
         f, r = factor_by_date[date], forward_by_date.get(date, {})
         df = pd.DataFrame({"f": f, "r": r}).dropna()
+        df = df[df["f"].apply(math.isfinite) & df["r"].apply(math.isfinite)]
         if len(df) >= 8:
-            ics.append(float(df["f"].rank().corr(df["r"].rank())))
+            ic = float(df["f"].rank().corr(df["r"].rank()))
+            # Constant factor/return series -> corr is NaN; one such period
+            # must not poison the whole RankIC to NaN.
+            if math.isfinite(ic):
+                ics.append(ic)
     if not ics:
         return {"periods": 0, "rank_ic": None, "icir": None}
     mean = sum(ics)/len(ics)
@@ -53,6 +58,11 @@ def deflated_sharpe(sharpe, n_trials, n_obs, skew=0.0, kurtosis=3.0, sr_std=None
     is omitted, uses the i.i.d. null std = 1/sqrt(n_obs - 1)."""
     if n_obs < 30 or n_trials < 1:
         return None
+    if not all(math.isfinite(x) for x in
+               (sharpe, skew, kurtosis) if x is not None):
+        return None
+    if sr_std is not None and not (math.isfinite(sr_std) and sr_std > 0):
+        return None
     from math import erf, sqrt, log
     # expected max Sharpe under null across trials
     z = 0.5772156649  # Euler-Mascheroni
@@ -89,8 +99,9 @@ def deflated_sharpe(sharpe, n_trials, n_obs, skew=0.0, kurtosis=3.0, sr_std=None
 
 def bootstrap_ci(returns_pct, n=2000, seed=42):
     """Bootstrap 95% CI for mean trade return. Deterministic seed."""
-    if len(returns_pct) < 5:
-        return None
+    if len(returns_pct) < 5 or not all(
+            math.isfinite(x) for x in returns_pct):
+        return None  # corrupt return must not yield a NaN CI
     rng = random.Random(seed)
     means = sorted(sum(rng.choices(returns_pct, k=len(returns_pct))) /
                    len(returns_pct) for _ in range(n))
