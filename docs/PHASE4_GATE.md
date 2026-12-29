@@ -54,3 +54,15 @@ part of why total return trails BH).
 No tuning was done to chase the gate. Next honest step is forward
 paper accumulation to 20 closed/market (review 13 Feb 2027) and
 closing parity gaps as measurement work, not strategy changes.
+
+## Parity closures 30 Dec 2026 (measurement only, gate still FAIL)
+Closed: IN/US paper DB Phase-2 fill columns migrated; live
+target/RR (resistance clamped 2-3R, gate on actuals, target stored
+under trail_only); circuit veto in backtest gates; sizing-equity
+cap parity in equity sim; live clamps in sim (gross 90%, daily risk
+2%, daily-loss halt, DD halt/reset, cooldown, stoploss-guard,
+correlation cap). Gap count 10 -> 7. Remaining: news/swarm live-only,
+red-flag/news thesis paper-only, fill timing, snapshot vs intrabar
+exits, sector cap (no PIT sector map) + turbulence gate, earnings-48h
+veto (no PIT calendar), fundamentals source. Forward paper still
+0 closed real/market; review 13 Feb 2027. No tuning, no profit claim.

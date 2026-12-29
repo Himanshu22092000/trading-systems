@@ -50,3 +50,29 @@ p = parity_audit()
 assert p["all_checks_ok"], [c for c in p["checks"] if not c["ok"]]
 assert p["gap_count"] >= 1  # known gaps listed honestly, not hidden
 print("test_phase4 OK")
+
+# --- parity-gap closures 30 Dec 2026 (measurement, no tuning) ---
+def test_parity_gaps_reduced():
+    from core.phase4 import parity_audit
+    pa = parity_audit()
+    joined = " ".join(pa["gaps"])
+    assert "target/RR" not in joined and "sizing equity" not in joined
+    assert "missing Phase-2 columns" not in joined
+    assert pa["gap_count"] <= 7 and pa["all_checks_ok"]
+
+def test_sizing_cap_and_live_clamps_sim():
+    import pandas as pd
+    from core.backtest import portfolio_equity
+    idx = pd.bdate_range("2024-01-01", periods=80)
+    frames = {"AAA": pd.DataFrame({"Close": [100.0]*80}, index=idx)}
+    trades = [{"ticker": "AAA", "entry_day": str(idx[1].date()),
+               "exit_day": str(idx[40].date()), "entry": 100.0,
+               "stop": 90.0, "return_pct": 50.0, "reason": "time"}]
+    eq = portfolio_equity(frames, trades, str(idx[0].date()),
+                          str(idx[-1].date()), sizing_mode="risk",
+                          sizing_equity_cap=100.0, live_clamps=True,
+                          max_new_per_day=3)
+    assert eq["taken_trades"] and eq["curve"][-1] > 100
+
+test_parity_gaps_reduced(); test_sizing_cap_and_live_clamps_sim()
+print("phase4 parity closures OK")

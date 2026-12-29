@@ -20,7 +20,8 @@ walk-forward instead of asserted. legacy=True reproduces v1 exactly.
 """
 import math
 import pandas as pd, numpy as np
-from .indicators import ema, rsi, atr, technical_score, fundamental_score
+from .indicators import (ema, rsi, atr, technical_score, fundamental_score,
+                         is_circuit_hit)
 from .factors import factor_score
 from .engine import Scores, Candidate, signal
 
@@ -229,6 +230,11 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
         else:
             stop = entry - 2 * t["atr"]
         risk = entry - stop
+        # Live trader parity (agents/trader.py): target = resistance
+        # clamped [2R,3R]; RR gate uses this actual target even when
+        # exit variant is trail_only (target stored, trail exits).
+        live_target = min(max(t["resistance"], entry + 2 * risk),
+                          entry + 3 * risk)
         if variant == "full_target" and target_r_cap is None:
             target = entry + _EXIT.full_target_r * risk
         elif target_r_cap is None:
@@ -258,13 +264,13 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
                     _factors_at(p, i))
             conf = hist_confidence(f_score, t_score,
                                    debate_mod if swarm else 0.0)
-            rr = 2.0 if target_r_cap is None else (
-                (target - entry) / risk if risk > 0 else 0)
+            rr = (live_target - entry) / risk if risk > 0 else 0
             liquid = (t["adtv"] >= _MARKETS[market].min_adtv
                       and entry >= _MARKETS[market].min_price)
             gates_ok = (conf >= entry_conf and f_score >= _RISK.min_fundamental
                         and not flags and liquid and rr >= _RISK.min_risk_reward
-                        and swarm_ok)
+                        and swarm_ok
+                        and not is_circuit_hit(df.iloc[:i + 1]))
         regime_ok = True
         if regime_filter and index_df is not None:
             pos = index_df.index.searchsorted(df.index[i], side="right") - 1
@@ -320,7 +326,8 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
                        "exit_day": str(df.index[exit_day].date()),
                        "entry": round(entry, 2), "exit": round(exit_price, 2),
                        "stop": round(stop, 2),
-                       "target": round(target, 2) if target != float("inf") else None,
+                       "target": round(live_target if not legacy else target, 2),
+                       "rr": round(rr, 3) if not legacy else None,
                        "reason": reason, "return_pct": round(ret * 100, 2),
                        "confidence": conf, "f_score": round(f_score, 1),
                        "t_score": round(t_score, 1),
@@ -375,7 +382,9 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
                      risk_pct: float = 1.0, max_position_pct: float = 15.0,
                      sector_map: dict = None, max_sector_pct: float = None,
                      max_new_per_day: int = None,
-                     dd_halt_pct: float = None) -> dict:
+                     dd_halt_pct: float = None,
+                     sizing_equity_cap: float = None,
+                     live_clamps: bool = False) -> dict:
     """Real concurrent-position equity curve: 10% of equity per position
     (PM-style, max 9 concurrent = 90% gross cap), daily mark-to-market
     on closes, cash drag + exposure reported. Trades beyond the
@@ -390,12 +399,19 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
     skipped = 0
     taken = []  # Phase 4: trades actually opened after caps
     peak = 100.0
+    # Live-clamp state (parity with core/portfolio.py consider_signal)
+    dd_halted = False; prev_equity = None
+    closed_stops = []  # {ticker, closed_date} for cooldown/guard
+    rets = {tk: df.Close.pct_change() for tk, df in frames.items()}
     for day in days:
         ds = str(day.date())
         still = []
         for pos in positions:
             if pos["exit_day"] <= ds:
                 cash += pos["notional"] * (1 + pos["return_pct"] / 100)
+                if pos.get("reason") == "stop":
+                    closed_stops.append({"ticker": pos["ticker"],
+                                         "closed_date": pos["exit_day"]})
             else:
                 still.append(pos)
         positions = still
@@ -407,7 +423,18 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
         peak = max(peak, equity_now)
         halted = (dd_halt_pct is not None and peak > 0
                   and (peak - equity_now) / peak * 100 >= dd_halt_pct)
-        opened_today = 0
+        if live_clamps:
+            # DD halt with hysteresis reset (config RISK values)
+            dd_now = (peak - equity_now) / peak * 100 if peak > 0 else 0
+            if dd_now >= _RISK.max_drawdown_halt_pct: dd_halted = True
+            elif dd_now <= _RISK.drawdown_reset_pct: dd_halted = False
+            halted = halted or dd_halted
+            # daily-loss halt vs previous day equity
+            if prev_equity and prev_equity > 0 and \
+                    (prev_equity - equity_now) / prev_equity * 100 \
+                    >= _RISK.max_daily_loss_pct:
+                halted = True
+        opened_today = 0; risk_today = 0.0
         while pending and pending[0]["entry_day"] <= ds:
             tr = pending.pop(0)
             if len(positions) >= max_positions or halted:
@@ -415,14 +442,47 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
             if max_new_per_day is not None \
                     and opened_today >= max_new_per_day:
                 skipped += 1; continue
+            # Paper sizing-equity cap parity: sizing on min(equity,
+            # virtual capital); sim capital is 100 units.
+            sizing_eq = (min(equity_now, sizing_equity_cap)
+                         if sizing_equity_cap else equity_now)
             if sizing_mode == "risk" and tr.get("stop") \
                     and tr["entry"] > tr["stop"]:
                 stop_frac = (tr["entry"] - tr["stop"]) / tr["entry"]
-                notional = min(equity_now * max_position_pct / 100,
-                               equity_now * risk_pct / 100 / stop_frac)
+                notional = min(sizing_eq * max_position_pct / 100,
+                               sizing_eq * risk_pct / 100 / stop_frac)
             else:
-                notional = equity_now * position_pct / 100
+                notional = sizing_eq * position_pct / 100
+                stop_frac = None
             notional = min(cash, notional)
+            if live_clamps:
+                from .risk import cooldown_check, stoploss_guard
+                if cooldown_check(closed_stops, tr["ticker"], ds) or \
+                        stoploss_guard(closed_stops, ds):
+                    skipped += 1; continue
+                # daily risk budget: new risk today <=2% sizing equity
+                new_risk = notional * (stop_frac or risk_pct / 100)
+                if sizing_eq > 0 and (risk_today + new_risk) \
+                        / sizing_eq * 100 > _RISK.max_daily_risk_pct:
+                    skipped += 1; continue
+                # gross exposure cap 90%
+                gross = sum(p["notional"] for p in positions)
+                if equity_now > 0 and (gross + notional) \
+                        / equity_now * 100 > 90.0:
+                    skipped += 1; continue
+                # correlation cap: avg corr vs held >0.85 rejects
+                if positions and tr["ticker"] in rets:
+                    cs = []
+                    for p_ in positions:
+                        if p_["ticker"] in rets:
+                            a = rets[tr["ticker"]].loc[:day].tail(60)
+                            b = rets[p_["ticker"]].loc[:day].tail(60)
+                            j = pd.concat([a, b], axis=1).dropna()
+                            if len(j) >= 20 and j.iloc[:,0].std() > 0 \
+                                    and j.iloc[:,1].std() > 0:
+                                cs.append(float(j.iloc[:,0].corr(j.iloc[:,1])))
+                    if cs and sum(cs) / len(cs) > _RISK.correlation_cap:
+                        skipped += 1; continue
             if max_sector_pct is not None and sector_map:
                 sec = sector_map.get(tr["ticker"])
                 sec_val = sum(p["notional"] for p in positions
@@ -435,6 +495,8 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
                 skipped += 1; continue
             cash -= notional
             opened_today += 1
+            if live_clamps:
+                risk_today += notional * (stop_frac or risk_pct / 100)
             positions.append({**tr, "notional": notional})
             taken.append(tr)
         mtm = cash + sum(
@@ -442,6 +504,7 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
             / pos["entry"] for pos in positions
             if pos["ticker"] in closes
             and not pd.isna(closes[pos["ticker"]].asof(day)))
+        prev_equity = mtm
         curve.append(round(mtm, 3))
         exposure.append((mtm - cash) / mtm * 100 if mtm else 0)
     return {"curve": curve, "metrics": equity_metrics(curve),
@@ -452,7 +515,8 @@ def portfolio_equity(frames: dict, trades: list, start_date: str,
 
 _EQUITY_KW = ("position_pct", "max_positions", "sizing_mode", "risk_pct",
               "max_position_pct", "sector_map", "max_sector_pct",
-              "max_new_per_day", "dd_halt_pct")
+              "max_new_per_day", "dd_halt_pct", "sizing_equity_cap",
+              "live_clamps")
 
 def portfolio_backtest(frames: dict, market: str, index_df=None,
                        signal_start=None, **kw):

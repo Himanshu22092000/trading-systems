@@ -95,7 +95,10 @@ def evaluate_market(frames, index_df, market):
         risk_pct=RISK.risk_per_trade_pct,
         max_position_pct=MARKETS[market].max_position_pct,
         max_positions=MARKETS[market].max_positions,
-        max_new_per_day=RISK.max_new_positions_per_day)
+        max_new_per_day=RISK.max_new_positions_per_day,
+        sizing_equity_cap=100.0,  # paper virtual-capital cap parity
+        live_clamps=True)  # gross/daily-risk/daily-loss/DD-reset/
+        # cooldown/stoploss-guard/correlation (sector needs map)
     taken = eq.get("taken_trades", oos)
     bench = benchmark_metrics(index_df, start, end)
     strat = eq["metrics"]
@@ -191,18 +194,14 @@ def parity_audit():
         "delayed, flagged) vs backtest T-close -> T+1 open",
         "paper exits evaluated on scan price snapshots, not bar "
         "high/low; backtest uses intrabar stop-before-target",
-        "live clamps absent in backtest equity sim: sector cap, "
-        "correlation cap, cooldown/stoploss-guard, daily-loss halt, "
-        "drawdown halt-with-reset, turbulence gate, daily risk budget",
-        "earnings-48h and circuit vetoes: live only (pipeline), "
-        "not in backtest gates",
-        "target/RR: live target = resistance clamped 2-3R with RR "
-        "gate on actuals; backtest trail_only target=inf, RR "
-        "assumed 2.0",
+        "live clamps still absent in backtest sim: sector cap "
+        "(no PIT sector map for core frames), turbulence gate "
+        "(no historical turbulence series wired); gross/daily-risk/"
+        "daily-loss/DD-reset/cooldown/guard/correlation now in sim",
+        "earnings-48h veto: live only (no PIT earnings calendar "
+        "in backtest); circuit veto now in backtest gates",
         "fundamentals source differs: live current .info vs "
         "backtest US EDGAR PIT / IN lagged-annual approx",
-        "sizing equity: paper caps sizing equity at virtual "
-        "capital; backtest equity sim compounds uncapped",
     ]
     # Concrete DB schema gap: Phase-2 fill columns missing in a book
     # that has not opened a position since the migration code landed.
