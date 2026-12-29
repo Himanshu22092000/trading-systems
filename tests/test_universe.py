@@ -6,7 +6,7 @@ import numpy as np, pandas as pd
 from india.universe import UNIVERSE as IN_U, CORE as IN_C
 from us.universe import UNIVERSE as US_U, CORE as US_C
 
-assert len(IN_U) == 500 and len(set(IN_U)) == 500, len(IN_U)
+assert len(IN_U) == 1000 and len(set(IN_U)) == 1000, len(IN_U)
 assert all(t.endswith(".NS") for t in IN_U)
 assert len(US_U) == 503 and len(set(US_U)) == 503, len(US_U)
 assert "BRK-B" in US_U and "BF-B" in US_U

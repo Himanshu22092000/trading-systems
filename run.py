@@ -1,14 +1,15 @@
 """CLI.
 
 Backward compatible (scheduled digests depend on this):
-    python run.py IN|US            scan full 500 universe, record, print
+    python run.py IN|US            scan full universe (IN 1000 / US 503),
+                                   record, print
 Subcommands:
     python run.py scan IN|US [--core] [--json] [--top N]
-                         (default: Nifty 500 / S&P 500, two-stage screen;
+                         (default: Nifty 1000 / S&P 500, two-stage screen;
                           --core = original 20; --full kept as alias)
     python run.py backtest IN|US [--full] [--walk-forward] [--years N]
                          [--cost-mult X]   (default: core 20, 2y, 1x costs;
-                          --full = 500, slow, survivorship-biased)
+                          --full = full universe, slow, survivorship-biased)
     python run.py evaluate IN|US [--full] [--years N]
                          statistical tearsheet: DSR, bootstrap CI, 1x/2x cost
                          sensitivity, random-entry Monte Carlo, calibration

@@ -1,7 +1,8 @@
-"""India universe: Nifty 500 (full) + CORE 20 quick list.
+"""India universe: Nifty 1000 (full) + CORE 20 quick list.
 
-UNIVERSE = Nifty 500 constituents from india/nifty500.txt
-(source: NSE official ind_nifty500list.csv, retrieved 2026-12-25).
+UNIVERSE = Nifty 1000 constituents from india/nifty1000.txt
+(source: NSE Indices official ind_nifty1000_list.csv, retrieved
+2026-12-29; exactly 1000 symbols, superset of the old Nifty 500).
 CORE = original 20 large-caps, kept for quick tests / --core scans.
 Survivorship warning: today's constituents backtested over history
 overstate returns (dead names are missing) — see docs/BACKTEST.md.
@@ -17,5 +18,5 @@ def _load(fname):
     with open(path) as f:
         return [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
 
-UNIVERSE = _load("nifty500.txt")
+UNIVERSE = _load("nifty1000.txt")
 INDEX = "^NSEI"  # Nifty 50
