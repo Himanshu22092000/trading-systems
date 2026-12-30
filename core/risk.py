@@ -48,8 +48,16 @@ def exposure_check(positions, capital, new_value, sector, max_gross_pct=90.0,
     # Fail closed: invalid capital/new_value used to skip every cap check
     # and return no reasons, i.e. silently allow the entry.
     if not _finite(capital) or capital <= 0 \
-            or not _finite(new_value) or new_value < 0:
+            or not _finite(new_value) or new_value < 0 \
+            or not _finite(max_gross_pct) or max_gross_pct <= 0 \
+            or not _finite(max_sector_pct) or max_sector_pct <= 0 \
+            or not _finite(max_positions) or max_positions < 0:
         return ["invalid_capital_or_value"]
+    # Fail closed: a NaN position value poisoned gross to NaN (cap never
+    # binds) and a negative value offset real exposure.
+    if any(not _finite(p.get("value")) or float(p["value"]) < 0
+           for p in positions):
+        return ["invalid_position_value"]
     reasons = []
     gross = sum(p["value"] for p in positions) + new_value
     if gross / capital * 100 > max_gross_pct:

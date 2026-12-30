@@ -16,13 +16,27 @@ import numpy as np
 
 CACHE = os.path.join(os.path.dirname(__file__), "..", "data", "cache")
 
+def _finite(value):
+    import math
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
 def sector_cap_reason(positions, equity, new_value, sector,
                       max_sector_pct=25.0):
-    if not sector or not equity:
-        return []
-    sector_value = sum(p["value"] for p in positions
-                       if p.get("sector") == sector) + new_value
-    return ["sector_cap"] if sector_value / equity * 100 > max_sector_pct else []
+    if not sector:
+        return []  # unknown sector: cap cannot bind (labelled, counted)
+    # Fail closed: NaN equity/position value made every comparison False,
+    # so a corrupt book silently passed the sector cap in paper + sim.
+    held = [p["value"] for p in positions if p.get("sector") == sector]
+    if not _finite(equity) or float(equity) <= 0 \
+            or not _finite(new_value) or float(new_value) < 0 \
+            or not _finite(max_sector_pct) or float(max_sector_pct) <= 0 \
+            or any(not _finite(v) or float(v) < 0 for v in held):
+        return ["invalid_sector_exposure"]
+    sector_value = sum(float(v) for v in held) + float(new_value)
+    return ["sector_cap"] if sector_value / float(equity) * 100 > float(max_sector_pct) else []
 
 def cached_sector_map(tickers):
     """Current sectors from cached Yahoo .info (no network). Missing
