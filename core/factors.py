@@ -41,15 +41,27 @@ def factor_score(f: dict, variant: str = "live") -> float:
     period tested and dropping it improved PF/equity in both markets
     (25 Dec 2026 fix round, docs/BACKTEST.md). 'with_dist52' keeps the
     old term for variant evidence."""
+    def fin(key):
+        # Non-finite factor = missing data, scored neutral. NaN momentum
+        # used to clamp to the maximum bonus (min(15, NaN) keeps 15):
+        # NaN/NaN scored 75 vs 50 for genuinely flat momentum.
+        try:
+            v = float(f[key])
+        except (TypeError, ValueError, KeyError):
+            return None
+        return v if np.isfinite(v) else None
     s = 50
     if variant != "no_momentum":
-        s += max(-15, min(15, f["momentum_60d"]*60))
-        s += max(-10, min(10, f["momentum_20d"]*80))
+        m60, m20 = fin("momentum_60d"), fin("momentum_20d")
+        if m60 is not None: s += max(-15, min(15, m60*60))
+        if m20 is not None: s += max(-10, min(10, m20*80))
     if variant == "with_dist52":
-        if f["distance_52w_high"] > -0.05: s += 8
-        if f["distance_52w_high"] < -0.30: s -= 10
-    if f["volatility_20d"] > 0.45: s -= 8
-    if f["volume_trend"] > 1.3: s += 5
+        d = fin("distance_52w_high")
+        if d is not None and d > -0.05: s += 8
+        if d is not None and d < -0.30: s -= 10
+    vol, vt = fin("volatility_20d"), fin("volume_trend")
+    if vol is not None and vol > 0.45: s -= 8
+    if vt is not None and vt > 1.3: s += 5
     return max(0, min(100, s))
 
 def fundamental_factors(fund: dict) -> dict:

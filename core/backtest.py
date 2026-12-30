@@ -136,6 +136,11 @@ def hist_confidence(f_score: float, t_score: float,
     """N/S unavailable in history: renormalise 35F/30T -> 54/46,
     same divergence penalty and confidence cap as live. debate_modifier is
     the live bull/bear tilt (committee-anchored); 0 = pre-swarm v2."""
+    # Parity with live engine.confidence: non-finite fails closed at 0
+    # (NaN debate_modifier used to clamp to +10 here too).
+    if not all(math.isfinite(float(v)) for v in
+               (f_score, t_score, debate_modifier)):
+        return 0
     raw = 0.54 * f_score + 0.46 * t_score
     div = abs(t_score - f_score)
     if div > 35:

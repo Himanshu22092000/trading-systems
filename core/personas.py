@@ -1,13 +1,19 @@
 """Persona agents (ai-hedge-fund style): deterministic metrics, structured votes.
 Each returns {signal, confidence, reasoning}. No LLM needed for the vote;
 the debate layer (Muse in digest) reads these."""
+import math
+
 def _vote(name, score, why):
+    # Fail closed: min(100, NaN) returns 100, a fake max-bullish vote.
+    if not isinstance(score, (int, float)) or not math.isfinite(score):
+        score = 50
     sig = "BUY" if score >= 65 else ("SELL" if score <= 35 else "HOLD")
     return {"agent": name, "signal": sig, "confidence": int(abs(score-50)*2),
             "score": round(score,1), "reasoning": why}
 
 def buffett(fund: dict, fs: float):
-    s = fs
+    # Guard before min(100, s): min(100, NaN) returns 100.
+    s = fs if isinstance(fs, (int, float)) and math.isfinite(fs) else 50
     roe = fund.get("returnOnEquity")
     de = fund.get("debtToEquity")
     if roe is not None and roe > 0.15: s += 10
@@ -29,8 +35,11 @@ def lynch(fund: dict, fs: float):
 
 def taleb(factors: dict):
     s = 60
-    if factors["volatility_20d"] > 0.45: s -= 30
-    if factors["distance_52w_high"] < -0.30: s -= 20
+    vol, dist = factors["volatility_20d"], factors["distance_52w_high"]
+    if not (math.isfinite(vol) and math.isfinite(dist)):
+        return _vote("Taleb (tail risk)", 50, "non-finite factors")
+    if vol > 0.45: s -= 30
+    if dist < -0.30: s -= 20
     return _vote("Taleb (tail risk)", max(0,s), f"vol={factors['volatility_20d']:.2f}")
 
 def committee(fund, fs, factors):

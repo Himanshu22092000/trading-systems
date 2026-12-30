@@ -1,6 +1,6 @@
 """Deterministic scoring, gates and risk veto. No LLM, no network."""
 from dataclasses import dataclass, field
-import os, sys
+import math, os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from config import MARKETS, RISK, WEIGHTS
 
@@ -9,7 +9,19 @@ class Scores:
     fundamental: float; technical: float; news: float; sentiment: float
     debate_modifier: float = 0.0; stale_feeds: int = 0
 
+def _finite(*values) -> bool:
+    try:
+        return all(math.isfinite(float(v)) for v in values)
+    except (TypeError, ValueError):
+        return False
+
 def confidence(s: Scores) -> int:
+    # Non-finite scores are corrupt data, not a signal: NaN used to crash
+    # round(), inf pinned confidence at the cap, and a NaN debate_modifier
+    # clamped to +cap (min(cap, NaN) keeps cap). Fail closed at 0.
+    if not _finite(s.fundamental, s.technical, s.news, s.sentiment,
+                   s.debate_modifier, s.stale_feeds):
+        return 0
     raw = (WEIGHTS.fundamental*s.fundamental + WEIGHTS.technical*s.technical
            + WEIGHTS.news*s.news + WEIGHTS.sentiment*s.sentiment)
     div = abs(s.technical - s.fundamental)
@@ -32,11 +44,20 @@ class Candidate:
 
     @property
     def risk_reward(self) -> float:
+        if not _finite(self.entry, self.target, self.stop_loss):
+            return 0.0  # inf target used to give RR=inf and pass the veto
         risk = self.entry - self.stop_loss
         return (self.target - self.entry)/risk if risk > 0 else 0.0
 
 def veto_reasons(c: Candidate, s: Scores) -> list:
     r = []
+    # NaN comparisons are False, so NaN adtv/entry/fundamental used to slip
+    # past every threshold below. Name corrupt inputs explicitly.
+    if not _finite(s.fundamental, s.technical, s.news, s.sentiment,
+                   s.debate_modifier):
+        r.append("invalid_scores")
+    if not _finite(c.entry, c.target, c.stop_loss, c.adtv):
+        r.append("invalid_market_data")
     if s.fundamental < RISK.min_fundamental: r.append("fundamentals_below_55")
     if c.red_flags: r.append("red_flags:" + ",".join(c.red_flags))
     if confidence(s) < RISK.min_confidence_buy: r.append("confidence_below_65")

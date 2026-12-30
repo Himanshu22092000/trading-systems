@@ -27,6 +27,7 @@ vote is recorded with action ABSTAIN and the error as dissent_reason.
 Abstentions shrink the quorum denominator; they never crash a scan.
 """
 import statistics
+import math
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutTimeout
 
 BUY, HOLD, SELL, ABSTAIN = "BUY", "HOLD", "SELL", "ABSTAIN"
@@ -37,7 +38,11 @@ ANALYST_BUY_AT, ANALYST_SELL_BELOW = 60, 45
 
 def vote(agent, pod, ticker, action, score, evidence, dissent_reason=None):
     """One structured swarm vote. Confidence = distance from neutral."""
-    score = max(0.0, min(100.0, float(score)))
+    score = float(score)
+    # Fail closed: min(100, NaN) returns 100, a fake max-bullish vote.
+    if not math.isfinite(score):
+        score = 50.0
+    score = max(0.0, min(100.0, score))
     return {"agent": agent, "pod": pod, "ticker": ticker, "action": action,
             "score": round(score, 1),
             "confidence": int(round(abs(score - 50) * 2)),
@@ -141,7 +146,9 @@ def consensus(votes: list, veto_reasons: list = None) -> dict:
     quorum_met = all(quorum.values())
 
     active = [v for v in votes if v["action"] != ABSTAIN]
-    scores = [v["score"] for v in active] or [50.0]
+    scores = [v["score"] for v in active
+              if isinstance(v["score"], (int, float))
+              and math.isfinite(v["score"])] or [50.0]
     mean = statistics.mean(scores)
     dispersion = statistics.pstdev(scores) if len(scores) > 1 else 0.0
     sell_votes = _counts(active)[SELL]
