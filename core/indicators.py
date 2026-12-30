@@ -84,10 +84,15 @@ def is_circuit_hit(df: pd.DataFrame) -> bool:
     if df is None or len(df) < 2:
         return False
     prev_c = float(df.Close.iloc[-2])
-    if prev_c <= 0:
-        return False
-    ret = abs(float(df.Close.iloc[-1]) / prev_c - 1)
-    locked = float(df.High.iloc[-1]) == float(df.Low.iloc[-1])
+    last_c = float(df.Close.iloc[-1])
+    hi, lo = float(df.High.iloc[-1]), float(df.Low.iloc[-1])
+    # Corrupt bars fail closed (treated as circuit/untradeable): NaN close
+    # made ret NaN, so both thresholds were False and the veto never bound.
+    if not all(np.isfinite(v) for v in (prev_c, last_c, hi, lo)) \
+            or prev_c <= 0 or last_c <= 0 or hi < lo:
+        return True
+    ret = abs(last_c / prev_c - 1)
+    locked = hi == lo
     return ret >= 0.195 or (locked and ret >= 0.048)
 
 def is_earnings_within_48h(fund: dict, now_ts: float = None) -> bool:
