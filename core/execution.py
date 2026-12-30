@@ -75,11 +75,25 @@ def evaluate_exit_bar(pos, bar, ctx=None):
     Order: stop -> thesis -> partial/full target -> time-stop ->
     trail update. Stop-first is the conservative same-bar rule."""
     ctx = ctx or {}
-    entry, stop = float(pos["entry"]), float(pos["stop_loss"])
-    initial_stop = float(pos.get("initial_stop") or stop)
+    import math
+    try:
+        entry, stop = float(pos["entry"]), float(pos["stop_loss"])
+        initial_stop = float(pos.get("initial_stop") or stop)
+        o, h, l, c = (float(bar[k]) for k in ("open", "high", "low", "close"))
+    except (TypeError, ValueError, KeyError):
+        return {"action": "none", "invalid_bar": True,
+                "new_stop": pos.get("stop_loss")}
+    # Fail closed on corrupt bars/levels: NaN low never triggered the
+    # stop (all NaN comparisons False), a NaN close could time-stop
+    # exit at a NaN price and poison equity, and a zero/negative low
+    # faked a stop fill. Hold with the stop unchanged; callers treat
+    # any action other than none/partial_target as an exit, so the
+    # invalid flag rides on "none", never a new action name.
+    if not all(math.isfinite(v) and v > 0
+               for v in (entry, stop, initial_stop, o, h, l, c)):
+        return {"action": "none", "invalid_bar": True, "new_stop": stop}
     risk = entry - initial_stop
     variant = pos.get("variant") or _EXIT.variant
-    o, h, l, c = bar["open"], bar["high"], bar["low"], bar["close"]
     if l <= stop:
         return {"action": "stop", "raw_price": min(o, stop),
                 "gap_through": o < stop}
@@ -100,6 +114,8 @@ def evaluate_exit_bar(pos, bar, ctx=None):
                 "partial_frac": _EXIT.partial_frac,
                 "new_stop": max(stop, entry)}
     target = ctx.get("target_price")
+    if target is not None and target != target:  # NaN target: no target
+        target = float("inf")  # (inf is the trail_only sentinel)
     if target is None:
         target = (entry + _EXIT.full_target_r * risk
                   if variant == "full_target" else float("inf"))
@@ -111,7 +127,8 @@ def evaluate_exit_bar(pos, bar, ctx=None):
         return {"action": "time_stop", "raw_price": c}
     new_stop = stop
     atr = pos.get("atr")
-    if atr and c >= entry + ctx.get("trail_activate_r", 0.0) * risk:
+    if atr and math.isfinite(float(atr)) \
+            and c >= entry + ctx.get("trail_activate_r", 0.0) * risk:
         trail_atr = (_EXIT.partial_trail_atr
                      if variant == "partial" and pos.get("partial_done")
                      else ctx.get("trail_atr", _RISK.trail_atr))
