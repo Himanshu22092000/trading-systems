@@ -50,7 +50,20 @@ def trader_levels(entry, atr, support, resistance):
     return stop, target, risk
 
 def entry_fill(next_open, slippage):
-    return float(next_open) * (1 + slippage)
+    """Fill at next open + slippage. Fail closed on corrupt inputs:
+    a zero/negative open or negative slippage gave a plausible cheap
+    entry (fake profit), inf/NaN poisoned the trade. Returns NaN,
+    which downstream gates reject (engine invalid_market_data,
+    backtest liquidity check), instead of raising mid-scan."""
+    import math
+    try:
+        next_open, slippage = float(next_open), float(slippage)
+    except (TypeError, ValueError):
+        return float("nan")
+    if not math.isfinite(next_open) or next_open <= 0 \
+            or not math.isfinite(slippage) or not 0 <= slippage < 1:
+        return float("nan")
+    return next_open * (1 + slippage)
 
 def snapshot_bar(price):
     p = float(price)
