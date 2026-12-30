@@ -222,7 +222,11 @@ def correlation_check(new_returns, holdings_returns, cap=0.85):
     for ticker, rets in holdings_returns.items():
         c = correlation(new_returns, rets)
         corrs[ticker] = c
-        if c > cap:
+        # Fail closed: a NaN return made c NaN and NaN > cap is False,
+        # so the cap never bound on corrupt data.
+        if not _finite(c) or not _finite(cap):
+            reasons.append(f"invalid_correlation:{ticker}")
+        elif c > cap:
             reasons.append(f"correlation_cap:{ticker}:{c}")
     return reasons, corrs
 
@@ -247,8 +251,12 @@ def daily_risk_budget(opened_today, capital, new_risk_amount,
     reasons = []
     if len(opened_today) >= max_new_positions:
         reasons.append("max_new_positions_per_day")
+    # Fail closed: a NaN already-taken amount poisoned the sum so the
+    # budget comparison was False and never bound.
     if not _finite(capital) or capital <= 0 \
-            or not _finite(new_risk_amount) or new_risk_amount < 0:
+            or not _finite(new_risk_amount) or new_risk_amount < 0 \
+            or not _finite(max_daily_risk_pct) or max_daily_risk_pct < 0 \
+            or any(not _finite(v) or v < 0 for v in opened_today):
         reasons.append("invalid_capital_or_value")
     elif (sum(opened_today) + new_risk_amount) \
             / capital * 100 > max_daily_risk_pct:
