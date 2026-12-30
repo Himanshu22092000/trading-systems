@@ -138,8 +138,12 @@ def hist_confidence(f_score: float, t_score: float,
     the live bull/bear tilt (committee-anchored); 0 = pre-swarm v2."""
     # Parity with live engine.confidence: non-finite fails closed at 0
     # (NaN debate_modifier used to clamp to +10 here too).
-    if not all(math.isfinite(float(v)) for v in
-               (f_score, t_score, debate_modifier)):
+    try:
+        finite = all(math.isfinite(float(v)) for v in
+                     (f_score, t_score, debate_modifier))
+    except (TypeError, ValueError):
+        finite = False
+    if not finite:
         return 0
     raw = 0.54 * f_score + 0.46 * t_score
     div = abs(t_score - f_score)
