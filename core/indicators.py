@@ -38,6 +38,18 @@ def technicals(df: pd.DataFrame) -> dict:
             "adtv": float((df.Close*df.Volume).tail(20).mean())}
 
 def technical_score(t: dict) -> float:
+    # Corrupt technicals fail closed at 0: inf price/MACD/volume_z earned
+    # every bullish bonus (score 100), NaN price still scored 85 on the
+    # remaining comparisons, and a missing key crashed with KeyError.
+    # Engine only vetoes a non-finite score, so a finite fake score
+    # passed straight into confidence.
+    try:
+        vals = [float(t[k]) for k in ("price", "ema20", "ema50", "ema200",
+                                      "rsi", "macd_hist", "volume_z")]
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+    if not all(np.isfinite(vals)) or vals[0] <= 0:
+        return 0.0
     s = 50
     if t["price"] > t["ema20"]: s += 10
     if t["ema20"] > t["ema50"]: s += 10
