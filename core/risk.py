@@ -220,7 +220,11 @@ def correlation_check(new_returns, holdings_returns, cap=0.85):
 
 def kelly_fraction(win_rate, avg_win, avg_loss, cap=0.10):
     """Fractional Kelly, hard-capped. Research input only; the 1% rule governs."""
-    if avg_loss <= 0 or win_rate <= 0:
+    # Fail closed: min(cap, NaN) keeps cap, so any NaN/inf input used
+    # to return the maximum fraction instead of 0.
+    if not all(_finite(v) for v in (win_rate, avg_win, avg_loss, cap)) \
+            or avg_loss <= 0 or avg_win <= 0 or not 0 < win_rate <= 1 \
+            or cap <= 0:
         return 0.0
     b = avg_win / avg_loss
     f = win_rate - (1 - win_rate) / b

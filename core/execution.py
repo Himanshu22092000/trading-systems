@@ -21,7 +21,27 @@ CONTRACT = ("signal_close_T -> fill open_T+1+adtv_slip; levels at fill; "
             "daily-bar OHLC exits, stop-first, gap-through=min(open,stop)")
 
 def trader_levels(entry, atr, support, resistance):
-    """agents.trader / backtest live_support levels, single source."""
+    """agents.trader / backtest live_support levels, single source.
+
+    Fail closed on corrupt inputs: NaN resistance used to give a NaN
+    target (never exits, RR NaN), inf ATR a -inf stop / inf risk.
+    Non-finite entry/ATR returns NaN levels, which every downstream
+    gate (engine invalid_market_data, position_size) rejects;
+    non-finite support/resistance is treated as absent, falling back
+    to the ATR stop / 2R target floor."""
+    import math
+    try:
+        entry, atr = float(entry), float(atr)
+        support, resistance = float(support), float(resistance)
+    except (TypeError, ValueError):
+        return float("nan"), float("nan"), float("nan")
+    if not (math.isfinite(entry) and math.isfinite(atr)) \
+            or entry <= 0 or atr <= 0:
+        return float("nan"), float("nan"), float("nan")
+    if not math.isfinite(support):
+        support = entry
+    if not math.isfinite(resistance):
+        resistance = entry
     raw_stop = min(support, entry - 2 * atr) if support < entry \
         else entry - 2 * atr
     stop = max(entry - 3 * atr, min(entry - 0.5 * atr, raw_stop))

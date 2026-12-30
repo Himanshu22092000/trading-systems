@@ -30,3 +30,11 @@ def test_consensus_ignores_nonfinite_scores():
     r = swarm.consensus(votes)
     assert math.isfinite(r["mean_score"]) and r["mean_score"] == 70.0
     assert r["consensus_confidence"] <= 85
+
+if __name__ == "__main__":
+    # Documented test loop runs files directly; without this the
+    # def test_ functions above never execute (no pytest in .venv).
+    for _name, _fn in sorted(globals().items()):
+        if _name.startswith("test_"):
+            _fn()
+    print("test_nonfinite_votes ok")
