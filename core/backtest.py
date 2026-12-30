@@ -204,6 +204,15 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
     trail width chosen by merged backtest, docs/BACKTEST.md).
     legacy=True = v1 exactly (F=70, N=S=50, conf>=72, breakout-zone,
     raw technical score, 2ATR trail, 5-bar scan, atr2 stop, 3R cap)."""
+    # Corrupt cost multiplier fails closed: negative cost_mult turned
+    # slippage/fees into a rebate (fake profit), NaN poisoned every
+    # return, inf gave -inf. 0 (zero-cost stress) stays legitimate.
+    try:
+        cost_mult = float(cost_mult)
+    except (TypeError, ValueError):
+        raise ValueError(f"invalid cost_mult: {cost_mult!r}")
+    if not math.isfinite(cost_mult) or cost_mult < 0:
+        raise ValueError(f"invalid cost_mult: {cost_mult!r}")
     if legacy:
         fundamental_score, entry_conf, breakout_zone = 70, 72, True
         max_extension, trail_atr, hold_days = None, 2.0, 60
