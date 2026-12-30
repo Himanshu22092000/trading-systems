@@ -7,9 +7,23 @@ import numpy as np, pandas as pd
 
 def odds(df: pd.DataFrame, entry: float, stop: float, target: float,
          hold_days: int = 60, paths: int = 2000, seed: int = 19) -> dict:
-    rets = df.Close.pct_change(fill_method=None).dropna().tail(252).values
-    if len(rets) < 60 or entry <= stop or target <= entry:
+    # Corrupt inputs fail closed: NaN entry reported neither=100% with
+    # avg_r=NaN as real odds, inf target / NaN stop silently distorted
+    # them, an inf/zero close in the bootstrap window inflated
+    # target-first odds, and paths=0 returned NaN percentages.
+    try:
+        entry, stop, target = float(entry), float(stop), float(target)
+        hold_days, paths = int(hold_days), int(paths)
+        closes = df.Close.tail(253).astype(float).values
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
         return {"error": "insufficient history or invalid levels"}
+    if not all(np.isfinite([entry, stop, target])) \
+            or not 0 < stop < entry < target \
+            or hold_days < 1 or paths < 1 \
+            or len(closes) < 61 or not np.isfinite(closes).all() \
+            or (closes <= 0).any():
+        return {"error": "insufficient history or invalid levels"}
+    rets = np.diff(closes) / closes[:-1]
     rng = np.random.default_rng(seed)
     draws = rng.choice(rets, size=(paths, hold_days), replace=True)
     prices = entry * np.cumprod(1 + draws, axis=1)
