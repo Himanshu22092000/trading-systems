@@ -8,6 +8,9 @@ whatever its raw return says."""
 import math, random
 import pandas as pd
 
+def _finite_number(x):
+    return isinstance(x, (int, float)) and math.isfinite(x)
+
 def rank_ic_series(factor_by_date: dict, forward_by_date: dict) -> dict:
     """factor_by_date/forward_by_date: {date: {ticker: value}}"""
     ics = []
@@ -32,7 +35,11 @@ def rank_ic_series(factor_by_date: dict, forward_by_date: dict) -> dict:
 
 def quantile_returns(factor_values: dict, forward_returns: dict, q=5) -> dict:
     """Mean forward return per factor quantile + top-minus-bottom spread."""
-    df = pd.DataFrame({"f": factor_values, "r": forward_returns}).dropna()
+    df = pd.DataFrame({"f": factor_values, "r": forward_returns})
+    df = df.apply(pd.to_numeric, errors="coerce").dropna()
+    # inf survived dropna: an inf forward return gave spread=inf and
+    # monotonic=True. Corrupt pairs are excluded, as in rank_ic_series.
+    df = df[df["f"].apply(math.isfinite) & df["r"].apply(math.isfinite)]
     if len(df) < q * 3:
         return {"quantiles": None}
     df["bucket"] = pd.qcut(df["f"].rank(method="first"), q, labels=False)
@@ -113,9 +120,17 @@ def bootstrap_ci(returns_pct, n=2000, seed=42):
 def cost_sensitivity(trades, base_cost_pct, multipliers=(1, 2)):
     """Re-price trade returns at 1x/2x round-trip costs (Vibe-Trading
     cost-stress lesson). IN baseline 0.42% RT all-in, US 0.85% RT incl. FX (config.py)."""
+    # Corrupt records are excluded (as in trade_metrics): a NaN
+    # return_pct poisoned the total to NaN while still counting in the
+    # win-rate denominator; inf base cost gave total -inf at 2x.
+    rets = [t["return_pct"] for t in trades
+            if _finite_number(t.get("return_pct"))]
     out = {}
     for m in multipliers:
-        adj = [t["return_pct"] - base_cost_pct*(m-1) for t in trades]
+        if not (_finite_number(m) and _finite_number(base_cost_pct)):
+            out[f"{m}x"] = {"total_return_pct": None, "win_rate": None}
+            continue
+        adj = [r - base_cost_pct*(m-1) for r in rets]
         out[f"{m}x"] = {"total_return_pct": round(sum(adj), 2),
                         "win_rate": round(sum(1 for r in adj if r > 0) /
                                           len(adj)*100, 1) if adj else None}
@@ -126,6 +141,13 @@ def random_entry_monte_carlo(df, n_trades, hold_days=20, runs=500, seed=42):
     the 95th percentile of luck before claiming edge."""
     closes = df.Close.values
     if len(closes) < hold_days + 210 or n_trades == 0:
+        return None
+    # A NaN close poisoned p95 to NaN and a zero close gave p95=inf:
+    # the luck benchmark must fail closed (None), like bootstrap_ci.
+    try:
+        if any(not math.isfinite(float(c)) or float(c) <= 0 for c in closes):
+            return None
+    except (TypeError, ValueError):
         return None
     rng = random.Random(seed)
     totals = []
@@ -145,8 +167,11 @@ def calibration(signals_with_outcomes: list) -> dict:
     with confidence; if 80+ bucket loses like 50s, confidence is theatre."""
     buckets = {}
     for lo in (50, 60, 70, 80):
+        # NaN return_pct counted in n/win-rate but poisoned avg to NaN.
         rows = [s for s in signals_with_outcomes
-                if lo <= s["confidence"] < lo + 10]
+                if _finite_number(s.get("confidence"))
+                and _finite_number(s.get("return_pct"))
+                and lo <= s["confidence"] < lo + 10]
         if rows:
             buckets[f"{lo}-{lo+9}"] = {
                 "n": len(rows),
