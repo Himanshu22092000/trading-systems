@@ -117,9 +117,12 @@ def resolve_entry(market, daily_price, daily_date, quote, market_open):
     penalty): we expected live data and did not get it. Market closed =
     daily close is the correct price, no penalty, labelled by date."""
     if (market_open and quote and quote.get("is_fresh")
-            and _valid_price(quote.get("price")) is not None):
+            and _valid_price(quote.get("price")) is not None
+            and isinstance(quote.get("market_time"), str)
+            and isinstance(quote.get("age_seconds"), (int, float))
+            and math.isfinite(quote["age_seconds"])):
         return {
-            "entry": round(quote["price"], 2),
+            "entry": round(float(quote["price"]), 2),
             "price_source": "yahoo_1m",
             "quote_time": quote["market_time"],
             "quote_age_seconds": quote["age_seconds"],
@@ -127,11 +130,25 @@ def resolve_entry(market, daily_price, daily_date, quote, market_open):
                             f"({format_age(quote['age_seconds'])})"),
             "stale_feeds": 0,
         }
+    # Corrupt daily close fails closed: NaN/inf/zero/negative previously
+    # became the entry price with stale_feeds=0 on a closed market, and
+    # None/non-numeric crashed the scan. entry=None + stale penalty lets
+    # downstream vetoes (invalid market data) bind instead.
+    daily = _valid_price(daily_price)
+    if daily is None:
+        return {
+            "entry": None,
+            "price_source": "invalid_daily_close",
+            "quote_time": str(daily_date),
+            "quote_age_seconds": quote.get("age_seconds") if quote else None,
+            "price_label": f"invalid price@{daily_date} close",
+            "stale_feeds": 1,
+        }
     return {
-        "entry": round(float(daily_price), 2),
+        "entry": round(daily, 2),
         "price_source": "daily_close",
         "quote_time": str(daily_date),
-        "quote_age_seconds": quote["age_seconds"] if quote else None,
+        "quote_age_seconds": quote.get("age_seconds") if quote else None,
         "price_label": f"price@{daily_date} close",
         "stale_feeds": 1 if market_open else 0,
     }
