@@ -108,17 +108,27 @@ def is_circuit_hit(df: pd.DataFrame) -> bool:
     return ret >= 0.195 or (locked and ret >= 0.048)
 
 def is_earnings_within_48h(fund: dict, now_ts: float = None) -> bool:
-    """True if yfinance earningsTimestamp/Start is within 48h from now."""
+    """True if yfinance earningsTimestamp/Start is within 48h from now.
+
+    A present-but-corrupt timestamp (NaN/inf/non-numeric) fails closed:
+    abs(NaN - now) <= 48h is False, so corrupt data previously disabled
+    the earnings veto entirely. Missing/None stays False (no data)."""
     if not fund:
         return False
     import time
-    now = time.time() if now_ts is None else float(now_ts)
+    try:
+        now = time.time() if now_ts is None else float(now_ts)
+    except (TypeError, ValueError):
+        now = float("nan")
     for key in ("earningsTimestamp", "earningsTimestampStart"):
         ts = fund.get(key)
         if ts is not None:
             try:
-                if abs(float(ts) - now) <= 48 * 3600:
-                    return True
+                ts = float(ts)
             except (TypeError, ValueError):
-                pass
+                return True
+            if not np.isfinite(ts) or not np.isfinite(now):
+                return True
+            if abs(ts - now) <= 48 * 3600:
+                return True
     return False
