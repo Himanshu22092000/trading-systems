@@ -62,8 +62,13 @@ def benchmark_metrics(index_df, start, end):
 
 
 def dsr_from_curve(curve, n_trials=GATE["n_trials_dsr"]):
-    rets = [curve[i] / curve[i - 1] - 1 for i in range(1, len(curve))
-            if curve[i - 1] > 0]
+    # Corrupt curve (non-finite / zero / negative point) is undefined,
+    # not DSR 0.0: a -5 or 0 point previously reported a real-looking
+    # 0.0 instead of None.
+    if any(not isinstance(v, (int, float)) or not math.isfinite(v)
+           or v <= 0 for v in curve):
+        return None
+    rets = [curve[i] / curve[i - 1] - 1 for i in range(1, len(curve))]
     if len(rets) < 30:
         return None
     mu = sum(rets) / len(rets)
@@ -290,24 +295,35 @@ def parity_audit():
 
 
 def gate_verdict(markets: dict, paper: dict, parity: dict) -> dict:
+    # Fail closed on missing evidence: all() over an empty dict is
+    # True, so gate_verdict({}, {}, clean parity) returned PASS /
+    # proven / ready with no market evaluated and no paper trades.
+    # Both markets must be present, and every metric finite.
+    def fin(v):
+        return isinstance(v, (int, float)) and math.isfinite(v)
+    both = all(m in markets for m in ("IN", "US"))
+    both_paper = all(m in paper for m in ("IN", "US"))
     crit = {}
-    crit["beat_benchmark_oos_net_costs"] = all(
-        markets[m].get("beat_benchmark_risk_adjusted") for m in markets)
-    crit["max_dd_le_8pct"] = all(
-        (markets[m]["strategy_equity"].get("max_drawdown_pct")
-         is not None
-         and markets[m]["strategy_equity"]["max_drawdown_pct"]
-         <= GATE["max_dd_pct"]) for m in markets)
-    crit["pf_ge_1_4"] = all(
-        (markets[m]["trade_metrics_taken"].get("profit_factor")
-         is not None
-         and markets[m]["trade_metrics_taken"]["profit_factor"]
-         >= GATE["min_pf"]) for m in markets)
-    crit["forward_paper_20_closed_positive"] = all(
-        paper[m]["closed_real"] >= GATE["min_closed_per_market"]
-        and (paper[m]["expectancy_pct"] or 0) > 0 for m in paper)
-    crit["zero_parity_gaps"] = parity["gap_count"] == 0 \
-        and parity["all_checks_ok"]
+    crit["beat_benchmark_oos_net_costs"] = both and all(
+        markets[m].get("beat_benchmark_risk_adjusted") is True
+        for m in ("IN", "US"))
+    crit["max_dd_le_8pct"] = both and all(
+        fin(markets[m].get("strategy_equity", {})
+            .get("max_drawdown_pct"))
+        and markets[m]["strategy_equity"]["max_drawdown_pct"]
+        <= GATE["max_dd_pct"] for m in ("IN", "US"))
+    crit["pf_ge_1_4"] = both and all(
+        fin(markets[m].get("trade_metrics_taken", {})
+            .get("profit_factor"))
+        and markets[m]["trade_metrics_taken"]["profit_factor"]
+        >= GATE["min_pf"] for m in ("IN", "US"))
+    crit["forward_paper_20_closed_positive"] = both_paper and all(
+        fin(paper[m].get("closed_real"))
+        and paper[m]["closed_real"] >= GATE["min_closed_per_market"]
+        and fin(paper[m].get("expectancy_pct"))
+        and paper[m]["expectancy_pct"] > 0 for m in ("IN", "US"))
+    crit["zero_parity_gaps"] = parity.get("gap_count") == 0 \
+        and parity.get("all_checks_ok") is True
     passed = all(crit.values())
     return {"criteria": crit, "gate": "PASS" if passed else "FAIL",
             "proven": passed, "ready": passed,
