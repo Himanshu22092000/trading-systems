@@ -75,7 +75,17 @@ def _costs(market, adtv=None, stored_slippage=None):
     """ADTV-bucketed slippage (config.py); stored per-position slippage
     wins on exit so entry/exit use the same bucket as backtest."""
     m = MARKETS[market]
-    slip = stored_slippage if stored_slippage is not None else m.slippage_for(adtv)
+    # Fail closed on corrupt stored slippage: inf gave a -inf exit fill
+    # (net P&L -inf written to the book), negative slipped the exit UP
+    # into fake profit, >=1 zeroed/negated the fill. Corrupt stored
+    # value falls back to the ADTV bucket (unknown ADTV = highest).
+    import math
+    try:
+        slip = float(stored_slippage)
+    except (TypeError, ValueError):
+        slip = float("nan")
+    if not math.isfinite(slip) or not 0 <= slip < 1:
+        slip = m.slippage_for(adtv)
     return slip, m.fee_round_trip + m.fx_round_trip
 
 def open_positions(market, shadow=False):
@@ -466,8 +476,8 @@ def mark_to_market(market, prices, note="", shadow=False):
         cost = p.get("cost_amount")
         if cost is None:
             cost = p["qty"] * p["entry"] * fee_rt
-        slip = p.get("slippage")
-        if slip is None: slip = MARKETS[market].slippage_for(p.get("adtv"))
+        slip, _ = _costs(market, adtv=p.get("adtv"),
+                         stored_slippage=p.get("slippage"))
         holdings_value += p["qty"] * price * (1 - slip) - cost
     c_now = cash(market, shadow=shadow)
     equity = round(c_now + holdings_value, 2)
@@ -509,8 +519,8 @@ def shadow_report(market, prices):
         cost = p.get("cost_amount")
         if cost is None:
             cost = p["qty"] * p["entry"] * fee_rt
-        slip = p.get("slippage")
-        if slip is None: slip = MARKETS[market].slippage_for(p.get("adtv"))
+        slip, _ = _costs(market, adtv=p.get("adtv"),
+                         stored_slippage=p.get("slippage"))
         net = p["qty"] * (price * (1 - slip) - p["entry"]) - cost
         out.append({"ticker": p["ticker"], "entry": p["entry"],
                     "price": price,
