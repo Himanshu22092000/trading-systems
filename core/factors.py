@@ -64,28 +64,49 @@ def factor_score(f: dict, variant: str = "live") -> float:
     if vt is not None and vt > 1.3: s += 5
     return max(0, min(100, s))
 
+def _finite_or_none(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if np.isfinite(v) else None
+
 def fundamental_factors(fund: dict) -> dict:
-    pe, roe = fund.get("trailingPE"), fund.get("returnOnEquity")
-    de, pm = fund.get("debtToEquity"), fund.get("profitMargins")
-    rg, mc = fund.get("revenueGrowth"), fund.get("marketCap")
+    # Non-finite fundamentals are missing data, not extreme values:
+    # inf ROE used to poison composite_rank for every ticker (all
+    # NaN), -inf leverage / inf growth leaked through, log of a
+    # negative market cap gave NaN.
+    pe = _finite_or_none(fund.get("trailingPE"))
+    roe = _finite_or_none(fund.get("returnOnEquity"))
+    de = _finite_or_none(fund.get("debtToEquity"))
+    pm = _finite_or_none(fund.get("profitMargins"))
+    rg = _finite_or_none(fund.get("revenueGrowth"))
+    mc = _finite_or_none(fund.get("marketCap"))
     return {
         "value_earnings_yield": (1/pe) if pe and pe > 0 else None,
         "quality_roe": roe, "quality_margin": pm,
         "quality_low_leverage": (-de/100) if de is not None else None,
         "growth_revenue": rg,
-        "size_log_mcap": float(np.log(mc)) if mc else None,
+        "size_log_mcap": float(np.log(mc)) if mc and mc > 0 else None,
     }
 
+def _finite_series(values: dict) -> pd.Series:
+    return pd.Series({k: v for k, v in values.items()
+                      if _finite_or_none(v) is not None}, dtype=float)
+
 def zscores(values: dict) -> dict:
-    xs = pd.Series({k: v for k, v in values.items() if v is not None}, dtype=float)
+    xs = _finite_series(values)
     if len(xs) < 3 or xs.std() == 0:
         return {k: 0.0 for k in values}
     clipped = xs.clip(xs.quantile(0.05), xs.quantile(0.95))
+    if not clipped.std():
+        return {k: 0.0 for k in values}
     z = (clipped - clipped.mean()) / clipped.std()
     return {k: round(float(z.get(k, 0.0)), 3) for k in values}
 
 def rank_scores(values: dict) -> dict:
-    xs = pd.Series({k: v for k, v in values.items() if v is not None}, dtype=float)
+    # inf previously ranked top (100.0); non-finite = missing = neutral 50.
+    xs = _finite_series(values)
     if xs.empty:
         return {k: 50.0 for k in values}
     pct = xs.rank(pct=True) * 100
@@ -107,8 +128,10 @@ def composite_rank(per_ticker: dict) -> dict:
     return rank_scores(total)
 
 def information_coefficient(factor_values: dict, forward_returns: dict):
-    df = pd.DataFrame({"f": factor_values, "r": forward_returns}).dropna()
+    df = pd.DataFrame({"f": factor_values, "r": forward_returns})
+    df = df.replace([np.inf, -np.inf], np.nan).dropna()
     if len(df) < 8:
         return None
     # Spearman = Pearson on ranks (avoids scipy dependency)
-    return round(float(df["f"].rank().corr(df["r"].rank())), 3)
+    ic = float(df["f"].rank().corr(df["r"].rank()))
+    return round(ic, 3) if np.isfinite(ic) else None
