@@ -370,20 +370,39 @@ def india_fundamentals_as_of(ticker: str, as_of: str, lag_days=60,
 
 # ---- freshness guards + validator (AI-Trader / Freqtrade warmup lessons) ---
 def validate_ohlcv(df, min_bars=200):
-    """Returns list of problems. NaN, non-positive prices, impossible
-    splits (>40% overnight without volume spike), insufficient warmup."""
+    """Returns list of problems. NaN/non-finite/non-positive prices,
+    corrupt volume, impossible splits (>40% overnight), insufficient
+    warmup. Corrupt bars must fail closed: inf High, -inf Low, zero
+    Open and negative/NaN volume previously passed clean, and an
+    all-inf Close series made pct_change NaN so no check bound."""
+    import numpy as np
     problems = []
     if df is None or len(df) < min_bars:
         problems.append(f"warmup_bars:{0 if df is None else len(df)}<{min_bars}")
     if df is not None and len(df):
-        if df[["Open", "High", "Low", "Close"]].isna().any().any():
+        cols = ["Open", "High", "Low", "Close"]
+        missing = [c for c in cols if c not in df.columns]
+        if missing:
+            problems.append("missing_columns:" + ",".join(missing))
+            return problems
+        prices = df[cols].apply(pd.to_numeric, errors="coerce")
+        if prices.isna().any().any():
             problems.append("nan_prices")
-        if (df.Close <= 0).any():
+        if np.isinf(prices.to_numpy(dtype=float)).any():
+            problems.append("non_finite_prices")
+        if (prices <= 0).any().any():
+            problems.append("non_positive_prices")
+        if (prices["Close"] <= 0).any():
             problems.append("non_positive_close")
-        jumps = df.Close.pct_change(fill_method=None).abs()
+        if "Volume" in df.columns:
+            vol = pd.to_numeric(df["Volume"], errors="coerce")
+            if vol.isna().any() or np.isinf(vol.to_numpy(dtype=float)).any() \
+                    or (vol < 0).any():
+                problems.append("invalid_volume")
+        jumps = prices["Close"].pct_change(fill_method=None).abs()
         if (jumps > 0.40).any():
             problems.append("possible_unadjusted_split")
-        if (df.High < df.Low).any():
+        if (prices["High"] < prices["Low"]).any():
             problems.append("high_below_low")
     return problems
 
