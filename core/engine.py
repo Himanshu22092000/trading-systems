@@ -10,10 +10,11 @@ class Scores:
     debate_modifier: float = 0.0; stale_feeds: int = 0
 
 def _finite(*values) -> bool:
-    try:
-        return all(math.isfinite(float(v)) for v in values)
-    except (TypeError, ValueError):
-        return False
+    # Real numbers only: a numeric string passed float() here, then
+    # crashed the arithmetic/comparisons below (scan down). Corrupt
+    # types are invalid data, fail closed.
+    return all(isinstance(v, (int, float)) and not isinstance(v, bool)
+               and math.isfinite(v) for v in values)
 
 def confidence(s: Scores) -> int:
     # Non-finite scores are corrupt data, not a signal: NaN used to crash
@@ -58,11 +59,14 @@ def veto_reasons(c: Candidate, s: Scores) -> list:
         r.append("invalid_scores")
     if not _finite(c.entry, c.target, c.stop_loss, c.adtv):
         r.append("invalid_market_data")
-    if s.fundamental < RISK.min_fundamental: r.append("fundamentals_below_55")
+    if _finite(s.fundamental) and s.fundamental < RISK.min_fundamental:
+        r.append("fundamentals_below_55")
     # Corrupt red_flags (bare string, non-string items) crashed the join
     # or exploded into per-character flags; normalise, never drop a flag.
     flags = ([c.red_flags] if isinstance(c.red_flags, str)
-             else [str(f) for f in c.red_flags] if c.red_flags else [])
+             else [str(f) for f in c.red_flags]
+             if isinstance(c.red_flags, (list, tuple))
+             else [str(c.red_flags)] if c.red_flags else [])
     if flags: r.append("red_flags:" + ",".join(flags))
     if confidence(s) < RISK.min_confidence_buy: r.append("confidence_below_65")
     mkt = MARKETS.get(c.market)
