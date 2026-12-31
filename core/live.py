@@ -26,25 +26,48 @@ def _fetch_json(url, timeout=10):
         return json.load(r)
 
 def _valid_price(price):
-    try:
-        price = float(price)
-    except (TypeError, ValueError):
+    # bool is not a price: float(True) == 1.0 would fake a fresh entry.
+    if isinstance(price, bool) or not isinstance(price, (int, float)):
         return None
+    price = float(price)
     return price if math.isfinite(price) and price > 0 else None
 
+def _valid_epoch(ts):
+    """Real, finite, plausible epoch seconds, else None. A string/inf
+    timestamp crashed the parse; bool True parsed as 1970."""
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        return None
+    ts = float(ts)
+    # 1970..2100: outside that fromtimestamp overflows / feed is corrupt.
+    return ts if math.isfinite(ts) and 0 < ts < 4102444800 else None
+
 def _parse(ticker, payload, now_epoch):
-    result = payload["chart"]["result"][0]
-    meta = result["meta"]
-    price = meta.get("regularMarketPrice")
-    ts = meta.get("regularMarketTime")
-    price = _valid_price(price)
+    # Corrupt payload structure is "no quote data" (ValueError, which
+    # callers already fall back on), never an Attribute/Index crash.
+    chart = payload.get("chart") if isinstance(payload, dict) else None
+    results = chart.get("result") if isinstance(chart, dict) else None
+    result = results[0] if isinstance(results, list) and results else None
+    if not isinstance(result, dict):
+        raise ValueError(f"no quote data for {ticker}")
+    meta = result.get("meta")
+    meta = meta if isinstance(meta, dict) else {}
+    price = _valid_price(meta.get("regularMarketPrice"))
+    ts = _valid_epoch(meta.get("regularMarketTime"))
     if price is None or ts is None:
-        # fall back to last 1-minute bar
-        stamps = result.get("timestamp") or []
-        closes = (result.get("indicators", {}).get("quote", [{}])[0]
-                  .get("close") or [])
-        pairs = [(t, _valid_price(c)) for t, c in zip(stamps, closes)]
-        pairs = [(t, c) for t, c in pairs if c is not None]
+        # fall back to last valid 1-minute bar
+        stamps = result.get("timestamp")
+        indicators = result.get("indicators")
+        quote_bars = indicators.get("quote") \
+            if isinstance(indicators, dict) else None
+        first = quote_bars[0] if isinstance(quote_bars, list) \
+            and quote_bars else None
+        closes = first.get("close") if isinstance(first, dict) else None
+        pairs = []
+        if isinstance(stamps, list) and isinstance(closes, list):
+            pairs = [(_valid_epoch(t), _valid_price(c))
+                     for t, c in zip(stamps, closes)]
+            pairs = [(t, c) for t, c in pairs
+                     if t is not None and c is not None]
         if not pairs:
             raise ValueError(f"no quote data for {ticker}")
         ts, price = pairs[-1]
@@ -67,11 +90,18 @@ def _parse(ticker, payload, now_epoch):
 def live_quote(ticker, now=None, use_cache=True):
     """One quote: {price, market_time, age_seconds, source, is_fresh}.
     Raises on network/parse failure — callers fall back to daily close."""
+    if not isinstance(ticker, str) or not ticker.strip():
+        raise ValueError(f"no quote data for {ticker!r}")
     now_epoch = now.timestamp() if isinstance(now, datetime.datetime) \
-        else (now if now is not None else time.time())
+        else _valid_epoch(now)
+    if now_epoch is None:
+        now_epoch = time.time()
     if use_cache and ticker in _cache:
         fetched_at, quote = _cache[ticker]
-        if now_epoch - fetched_at < CACHE_SECONDS:
+        if _valid_epoch(fetched_at) is not None \
+                and isinstance(quote, dict) \
+                and _valid_epoch(quote.get("market_epoch")) is not None \
+                and now_epoch - fetched_at < CACHE_SECONDS:
             q = dict(quote)
             q["age_seconds"] = max(0, int(now_epoch - q["market_epoch"]))
             q["is_fresh"] = (q["market_epoch"] - now_epoch <= 120
@@ -94,13 +124,27 @@ def live_quotes(tickers, now=None, workers=10):
             return tk, live_quote(tk, now=now)
         except Exception:
             return tk, None
-    tickers = list(tickers)
+    # A bare string is one ticker, never its characters; corrupt
+    # containers yield no quotes instead of crashing the scan.
+    if isinstance(tickers, str):
+        tickers = [tickers] if tickers.strip() else []
+    elif isinstance(tickers, (list, tuple, set)):
+        tickers = list(tickers)
+    else:
+        tickers = []
+    if isinstance(workers, bool) or not isinstance(workers, int) \
+            or workers < 1:
+        workers = 10
     if len(tickers) <= 2:
         return dict(one(tk) for tk in tickers)
     with ThreadPoolExecutor(max_workers=workers) as ex:
         return dict(ex.map(one, tickers))
 
 def format_age(age_seconds):
+    if isinstance(age_seconds, bool) \
+            or not isinstance(age_seconds, (int, float)) \
+            or not math.isfinite(age_seconds) or age_seconds < 0:
+        return "unknown age"
     if age_seconds < 90:
         return f"{int(age_seconds)}s old"
     if age_seconds < 5400:
@@ -116,11 +160,15 @@ def resolve_entry(market, daily_price, daily_date, quote, market_open):
     Market open but quote stale/missing = one stale feed (confidence
     penalty): we expected live data and did not get it. Market closed =
     daily close is the correct price, no penalty, labelled by date."""
-    if (market_open and quote and quote.get("is_fresh")
+    if not isinstance(quote, dict):
+        quote = None
+    if (market_open and quote and quote.get("is_fresh") is True
             and _valid_price(quote.get("price")) is not None
             and isinstance(quote.get("market_time"), str)
             and isinstance(quote.get("age_seconds"), (int, float))
-            and math.isfinite(quote["age_seconds"])):
+            and not isinstance(quote.get("age_seconds"), bool)
+            and math.isfinite(quote["age_seconds"])
+            and quote["age_seconds"] >= 0):
         return {
             "entry": round(float(quote["price"]), 2),
             "price_source": "yahoo_1m",
