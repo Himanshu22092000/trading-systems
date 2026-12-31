@@ -36,17 +36,33 @@ BUY, HOLD, SELL, ABSTAIN = "BUY", "HOLD", "SELL", "ABSTAIN"
 ANALYST_BUY_AT, ANALYST_SELL_BELOW = 60, 45
 
 
+def _finite_score(value):
+    """Finite float score, else None (corrupt, never bullish)."""
+    if isinstance(value, bool):
+        return None
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
 def vote(agent, pod, ticker, action, score, evidence, dissent_reason=None):
     """One structured swarm vote. Confidence = distance from neutral."""
-    score = float(score)
-    # Fail closed: min(100, NaN) returns 100, a fake max-bullish vote.
-    if not math.isfinite(score):
+    # Fail closed: min(100, NaN) returns 100, a fake max-bullish vote,
+    # and a non-numeric score crashed the scan instead of abstaining.
+    score = _finite_score(score)
+    if score is None:
         score = 50.0
     score = max(0.0, min(100.0, score))
+    try:
+        evidence = list(evidence or [])
+    except TypeError:
+        evidence = []
     return {"agent": agent, "pod": pod, "ticker": ticker, "action": action,
             "score": round(score, 1),
             "confidence": int(round(abs(score - 50) * 2)),
-            "evidence": list(evidence or []),
+            "evidence": evidence,
             "dissent_reason": dissent_reason}
 
 
@@ -64,34 +80,48 @@ def _analyst_action(score):
 def analyst_votes(reports: dict, ticker: str) -> list:
     out = []
     for name in ("fundamentals", "technical", "news", "sentiment"):
-        r = reports.get(name)
-        if not r:
-            out.append(abstain(name, "analyst", ticker, "no report"))
+        r = reports.get(name) if isinstance(reports, dict) else None
+        score = _finite_score(r.get("score")) if isinstance(r, dict) else None
+        if score is None:
+            out.append(abstain(name, "analyst", ticker, "no/corrupt report"))
             continue
-        action = _analyst_action(r["score"])
+        action = _analyst_action(score)
         dissent = None
         if action == SELL:
-            dissent = f"{name} score {r['score']:.0f} bearish"
-        if r.get("red_flags"):
-            dissent = "red flags: " + ",".join(r["red_flags"])
-        out.append(vote(name, "analyst", ticker, action, r["score"],
-                        r.get("evidence", [])[:2], dissent))
+            dissent = f"{name} score {score:.0f} bearish"
+        flags = r.get("red_flags")
+        if isinstance(flags, (list, tuple)) and flags:
+            dissent = "red flags: " + ",".join(str(f) for f in flags)
+        evidence = r.get("evidence", [])
+        out.append(vote(name, "analyst", ticker, action, score,
+                        evidence[:2] if isinstance(evidence, (list, tuple))
+                        else [], dissent))
     return out
 
 
 def persona_votes(committee: dict, ticker: str) -> list:
     out = []
-    for v in committee.get("votes", []):
-        dissent = v["reasoning"] if v["signal"] == SELL else None
-        out.append(vote(v["agent"], "persona", ticker, v["signal"],
-                        v["score"], [v["reasoning"]], dissent))
+    votes_in = committee.get("votes", []) if isinstance(committee, dict) else []
+    for v in votes_in if isinstance(votes_in, (list, tuple)) else []:
+        if not isinstance(v, dict) or v.get("signal") not in (BUY, HOLD, SELL) \
+                or _finite_score(v.get("score")) is None:
+            agent = v.get("agent", "persona") if isinstance(v, dict) else "persona"
+            out.append(abstain(str(agent), "persona", ticker, "corrupt vote"))
+            continue
+        reasoning = str(v.get("reasoning", ""))
+        dissent = reasoning if v["signal"] == SELL else None
+        out.append(vote(v.get("agent", "persona"), "persona", ticker,
+                        v["signal"], v["score"], [reasoning], dissent))
     return out
 
 
 def debate_vote(debate: dict, ticker: str) -> dict:
+    debate = debate if isinstance(debate, dict) else {}
     verdict = debate.get("verdict", "split")
     action = BUY if verdict == "bull" else (SELL if verdict == "bear" else HOLD)
-    score = 50 + debate.get("debate_modifier", 0) * 3  # modifier in [-10,10]
+    modifier = _finite_score(debate.get("debate_modifier", 0))
+    modifier = max(-10.0, min(10.0, modifier)) if modifier is not None else 0.0
+    score = 50 + modifier * 3  # modifier in [-10,10]
     dissent = "bear case won the debate" if verdict == "bear" else None
     return vote("bull_bear_debate", "adversarial", ticker, action, score,
                 [f"verdict {verdict}, modifier {debate.get('debate_modifier')}"],
@@ -125,7 +155,13 @@ def consensus(votes: list, veto_reasons: list = None) -> dict:
     (dispersion beyond sd 15, and 3 points per SELL vote), capped 85.
     """
     veto_reasons = list(veto_reasons or [])
-    votes = sorted(votes, key=lambda v: (v["pod"], v["agent"]))
+    # Malformed votes cannot support a BUY; drop them, never crash.
+    votes = [dict(v) for v in (votes or []) if isinstance(v, dict)
+             and v.get("action") in (BUY, HOLD, SELL, ABSTAIN)]
+    for v in votes:
+        v.setdefault("pod", ""); v.setdefault("agent", "")
+        v.setdefault("dissent_reason", None)
+    votes = sorted(votes, key=lambda v: (str(v["pod"]), str(v["agent"])))
     by_pod = {}
     for v in votes:
         by_pod.setdefault(v["pod"], []).append(v)
@@ -136,9 +172,13 @@ def consensus(votes: list, veto_reasons: list = None) -> dict:
 
     analyst_q = pod_quorum("analyst", lambda vs, c:
                            c[BUY] >= 2 and c[BUY] > c[SELL])
-    persona_q = pod_quorum("persona", lambda vs, c:
-                           c[BUY] >= 1 and c[SELL] <= 1
-                           and statistics.mean(v["score"] for v in vs) >= 55)
+    def _persona_rule(vs, c):
+        # An inf persona score made mean=inf >= 55, a fake quorum.
+        scores = [s for s in (_finite_score(v.get("score")) for v in vs)
+                  if s is not None]
+        return (c[BUY] >= 1 and c[SELL] <= 1 and len(scores) == len(vs)
+                and statistics.mean(scores) >= 55)
+    persona_q = pod_quorum("persona", _persona_rule)
     debate_q = pod_quorum("adversarial", lambda vs, c: c[SELL] == 0)
     veto_q = not veto_reasons
     quorum = {"analyst": analyst_q, "persona": persona_q,
