@@ -11,36 +11,49 @@ def _vote(name, score, why):
     return {"agent": name, "signal": sig, "confidence": int(abs(score-50)*2),
             "score": round(score,1), "reasoning": why}
 
+def _num(value):
+    """Finite float or None. Corrupt fundamentals are missing data:
+    inf ROE/revenue-growth otherwise earned bullish bonuses, and a
+    non-numeric value crashed the committee (and the scan)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
 def buffett(fund: dict, fs: float):
     # Guard before min(100, s): min(100, NaN) returns 100.
     s = fs if isinstance(fs, (int, float)) and math.isfinite(fs) else 50
-    roe = fund.get("returnOnEquity")
-    de = fund.get("debtToEquity")
+    fund = fund if isinstance(fund, dict) else {}
+    roe = _num(fund.get("returnOnEquity"))
+    de = _num(fund.get("debtToEquity"))
     if roe is not None and roe > 0.15: s += 10
     if de is not None and 0 <= de < 50: s += 5
     return _vote("Buffett (moat/quality)", min(100, s), "ROE, low debt, durable margins")
 
 def graham(fund: dict, fs: float):
-    s = 50; pe = fund.get("trailingPE"); de = fund.get("debtToEquity")
+    fund = fund if isinstance(fund, dict) else {}
+    s = 50; pe = _num(fund.get("trailingPE")); de = _num(fund.get("debtToEquity"))
     if pe is not None and 0 < pe < 15: s += 25
     elif pe is not None and (pe > 40 or pe < 0): s -= 25
     if de is not None and 0 <= de < 100: s += 10
     return _vote("Graham (margin of safety)", max(0, min(100, s)), f"PE={pe}")
 
 def lynch(fund: dict, fs: float):
-    s = 50; rg, pe = fund.get("revenueGrowth"), fund.get("trailingPE")
+    fund = fund if isinstance(fund, dict) else {}
+    s = 50; rg, pe = _num(fund.get("revenueGrowth")), _num(fund.get("trailingPE"))
     if rg and rg > 0.15: s += 20
     if rg and pe and pe > 0 and rg*100/pe > 1: s += 15  # PEG < 1
     return _vote("Lynch (growth at reasonable price)", max(0,min(100,s)), f"rev growth={rg}, PE={pe}")
 
 def taleb(factors: dict):
     s = 60
-    vol, dist = factors["volatility_20d"], factors["distance_52w_high"]
-    if not (math.isfinite(vol) and math.isfinite(dist)):
+    factors = factors if isinstance(factors, dict) else {}
+    vol = _num(factors.get("volatility_20d"))
+    dist = _num(factors.get("distance_52w_high"))
+    if vol is None or dist is None:
         return _vote("Taleb (tail risk)", 50, "non-finite factors")
     if vol > 0.45: s -= 30
     if dist < -0.30: s -= 20
-    return _vote("Taleb (tail risk)", max(0,s), f"vol={factors['volatility_20d']:.2f}")
+    return _vote("Taleb (tail risk)", max(0,s), f"vol={vol:.2f}")
 
 def committee(fund, fs, factors):
     votes = [buffett(fund,fs), graham(fund,fs), lynch(fund,fs), taleb(factors)]
