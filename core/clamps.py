@@ -18,6 +18,8 @@ CACHE = os.path.join(os.path.dirname(__file__), "..", "data", "cache")
 
 def _finite(value):
     import math
+    if isinstance(value, bool):
+        return False  # bool is corrupt numeric input, never 1/0 money
     try:
         return math.isfinite(float(value))
     except (TypeError, ValueError):
@@ -29,7 +31,13 @@ def sector_cap_reason(positions, equity, new_value, sector,
         return []  # unknown sector: cap cannot bind (labelled, counted)
     # Fail closed: NaN equity/position value made every comparison False,
     # so a corrupt book silently passed the sector cap in paper + sim.
-    held = [p["value"] for p in positions if p.get("sector") == sector]
+    # Non-list positions / non-dict rows / missing value crashed the scan;
+    # a non-dict row's sector is unknowable, so it cannot be waved through.
+    if not isinstance(sector, str) \
+            or not isinstance(positions, (list, tuple)) \
+            or any(not isinstance(p, dict) for p in positions):
+        return ["invalid_sector_exposure"]
+    held = [p.get("value") for p in positions if p.get("sector") == sector]
     if not _finite(equity) or float(equity) <= 0 \
             or not _finite(new_value) or float(new_value) < 0 \
             or not _finite(max_sector_pct) or float(max_sector_pct) <= 0 \
@@ -42,14 +50,30 @@ def cached_sector_map(tickers):
     """Current sectors from cached Yahoo .info (no network). Missing
     -> None (cap cannot bind, counted by caller). Not PIT."""
     out = {}
+    # A bare string iterated per character and returned other tickers'
+    # sectors (e.g. "NVDA" -> V/D/A); non-string tickers crashed, and
+    # "../" in a ticker escaped the cache dir. All fail to unknown.
+    if not isinstance(tickers, (list, tuple, set)):
+        return out
     for tk in tickers:
-        path = os.path.join(CACHE, f"{tk.replace('.', '_')}_info.json")
+        try:
+            hash(tk)
+        except TypeError:
+            continue
         sector = None
-        if os.path.exists(path):
-            try:
-                sector = json.load(open(path)).get("sector")
-            except Exception:
-                sector = None
+        if isinstance(tk, str) and tk and "/" not in tk and "\\" not in tk \
+                and ".." not in tk:
+            path = os.path.join(CACHE, f"{tk.replace('.', '_')}_info.json")
+            if os.path.exists(path):
+                try:
+                    with open(path) as fh:
+                        info = json.load(fh)
+                    if isinstance(info, dict) \
+                            and isinstance(info.get("sector"), str) \
+                            and info["sector"]:
+                        sector = info["sector"]
+                except Exception:
+                    sector = None
         out[tk] = sector
     return out
 
@@ -58,8 +82,18 @@ def turbulence_blocked_dates(frames, min_history=120):
     Exact series form of core.turbulence.turbulence_gate."""
     import pandas as pd
     from .turbulence import turbulence_index
-    cols = {tk: df.Close.pct_change(fill_method=None)
-            for tk, df in frames.items() if len(df) >= min_history}
+    if not isinstance(frames, dict) or isinstance(min_history, bool) \
+            or not _finite(min_history) or float(min_history) < 1 \
+            or float(min_history) != int(float(min_history)):
+        return {}
+    min_history = int(float(min_history))
+    cols = {}
+    for tk, df in frames.items():
+        try:
+            if len(df) >= min_history:
+                cols[tk] = df.Close.pct_change(fill_method=None)
+        except Exception:
+            continue  # corrupt frame abstains, never crashes the gate
     if len(cols) < 3:
         return {}
     ret = pd.DataFrame(cols).dropna()
