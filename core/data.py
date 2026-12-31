@@ -410,12 +410,34 @@ def freshness(df, market, today=None):
     """Stale-data guard: last bar must be the most recent trading day
     (or today intraday). Stale feeds cost confidence, never silently pass."""
     import datetime as _dt
-    from .calendar import is_trading_day
+    from .calendar import HOLIDAYS, _normalise_market, is_trading_day
     if df is None or not len(df):
         return {"fresh": False, "stale_feeds": 1, "last_bar": None}
-    last = df.index[-1].date()
-    today = today or _dt.date.today()
-    expected, d = today, today
+    def _day(value):
+        # date for date/datetime/Timestamp/ISO-string, else None.
+        # (calendar._normalise_day maps None to today — right for an
+        # omitted `today`, wrong for a corrupt last-bar index.)
+        if isinstance(value, _dt.datetime):
+            return value.date()
+        if isinstance(value, _dt.date):
+            return value
+        if isinstance(value, str):
+            try:
+                return _dt.date.fromisoformat(value.strip()[:10])
+            except ValueError:
+                return None
+        return None
+    last = _day(df.index[-1])
+    today = _dt.date.today() if today is None else _day(today)
+    # Unknown market / corrupt date fails closed as stale: the old
+    # backwards search looped to date overflow (is_trading_day is
+    # False for every day of an unknown market), and a string index
+    # or datetime `today` crashed the scan.
+    if last is None or today is None \
+            or _normalise_market(market) not in HOLIDAYS:
+        return {"fresh": False, "stale_feeds": 1,
+                "last_bar": str(last) if last else None}
+    d = today
     while not is_trading_day(market, d):
         d -= _dt.timedelta(days=1)
     expected = d
