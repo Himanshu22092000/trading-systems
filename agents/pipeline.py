@@ -16,6 +16,16 @@ from .trader import trader_proposal
 from .risk_team import risk_review
 from .portfolio_manager import portfolio_decision
 
+def _hold(ticker, market, reason):
+    """Fail-closed signal shape for corrupt pipeline inputs: a HOLD the
+    screener/digest can sort and print, never a crash or a BUY."""
+    return {"ticker": ticker, "market": market, "action": "HOLD",
+            "entry": None, "target": None, "stop_loss": None,
+            "confidence": 0, "risk_reward": 0.0,
+            "veto_reasons": [reason], "signal_date": None,
+            "price_source": "invalid", "red_flags": [],
+            "sector": None, "name": None}
+
 def run_pipeline(ticker: str, market: str, llm=None,
                  capital: float = None, held: list = None,
                  quote: dict = None, market_open: bool = None,
@@ -23,7 +33,29 @@ def run_pipeline(ticker: str, market: str, llm=None,
                  parallel_pods: bool = True) -> dict:
     if df is None:
         df = ohlcv(ticker)
-    tech = technicals(df)
+    # Corrupt frames/fundamentals fail closed: an empty or column-less
+    # frame crashed technicals, a string index crashed .date(), a
+    # non-dict fund crashed .get(), and a NaN close made resolve_entry
+    # return entry=None which then crashed the extended check.
+    try:
+        valid_frame = (len(df) > 0 and all(
+            c in df.columns
+            for c in ("Open", "High", "Low", "Close", "Volume")))
+        df.index[-1].date()
+    except Exception:
+        valid_frame = False
+    if not valid_frame:
+        return _hold(ticker, market, "invalid_price_frame")
+    if fund is not None and not isinstance(fund, dict):
+        return _hold(ticker, market, "invalid_fundamentals")
+    try:
+        tech = technicals(df)
+    except Exception:
+        return _hold(ticker, market, "invalid_price_frame")
+    import math
+    if not (math.isfinite(tech["price"]) and tech["price"] > 0
+            and math.isfinite(tech["ema20"])):
+        return _hold(ticker, market, "invalid_price_frame")
     # Near-real-time entry: live Yahoo 1m quote only when the market is
     # open and the quote is fresh (<20m; NSE may lag ~15m). Otherwise
     # the daily close, labelled by date — never silently "real-time".
@@ -38,9 +70,13 @@ def run_pipeline(ticker: str, market: str, llm=None,
             quote = None  # stale-feed penalty via resolve_entry
     priced = resolve_entry(market, tech["price"], df.index[-1].date(),
                            quote, market_open)
+    if priced.get("entry") is None:
+        return _hold(ticker, market, "invalid_entry_price")
     tech = dict(tech, price=priced["entry"])
     if fund is None:
         fund = fundamentals(ticker)
+        if not isinstance(fund, dict):
+            return _hold(ticker, market, "invalid_fundamentals")
     # Fundamentals parity: US live = EDGAR PIT adapter (backtest
     # source); India live .info vs lagged-annual diff logged.
     fund_source = "yahoo_info"
