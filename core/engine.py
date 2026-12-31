@@ -59,11 +59,18 @@ def veto_reasons(c: Candidate, s: Scores) -> list:
     if not _finite(c.entry, c.target, c.stop_loss, c.adtv):
         r.append("invalid_market_data")
     if s.fundamental < RISK.min_fundamental: r.append("fundamentals_below_55")
-    if c.red_flags: r.append("red_flags:" + ",".join(c.red_flags))
+    # Corrupt red_flags (bare string, non-string items) crashed the join
+    # or exploded into per-character flags; normalise, never drop a flag.
+    flags = ([c.red_flags] if isinstance(c.red_flags, str)
+             else [str(f) for f in c.red_flags] if c.red_flags else [])
+    if flags: r.append("red_flags:" + ",".join(flags))
     if confidence(s) < RISK.min_confidence_buy: r.append("confidence_below_65")
-    mkt = MARKETS[c.market]
-    if c.adtv < mkt.min_adtv or c.entry < mkt.min_price:
-        r.append(f"illiquid_{c.market.lower()}")
+    mkt = MARKETS.get(c.market)
+    if mkt is None:
+        r.append("invalid_market")  # unknown market crashed with KeyError
+    elif _finite(c.adtv, c.entry) and (c.adtv < mkt.min_adtv
+                                       or c.entry < mkt.min_price):
+        r.append(f"illiquid_{str(c.market).lower()}")
     if c.risk_reward < RISK.min_risk_reward: r.append("risk_reward_below_1.8")
     if c.earnings_within_48h: r.append("earnings_within_48h")
     if c.circuit_last_session: r.append("circuit_last_session")

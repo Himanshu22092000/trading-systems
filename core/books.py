@@ -37,14 +37,19 @@ def book_a(f_score, t_score, candidate):
         reasons.append("invalid_market_data")
     if scores_ok and f_score < RISK.min_fundamental:
         reasons.append("fundamentals_below_55")
-    if candidate.red_flags:
-        reasons.append("red_flags:" + ",".join(candidate.red_flags))
+    flags = ([candidate.red_flags] if isinstance(candidate.red_flags, str)
+             else [str(f) for f in candidate.red_flags]
+             if candidate.red_flags else [])
+    if flags:
+        reasons.append("red_flags:" + ",".join(flags))
     if conf < RISK.min_confidence_buy:
         reasons.append("confidence_below_65")
-    mkt = MARKETS[candidate.market]
-    if market_ok and (candidate.adtv < mkt.min_adtv
-                      or candidate.entry < mkt.min_price):
-        reasons.append(f"illiquid_{candidate.market.lower()}")
+    mkt = MARKETS.get(candidate.market)
+    if mkt is None:
+        reasons.append("invalid_market")
+    elif market_ok and (candidate.adtv < mkt.min_adtv
+                        or candidate.entry < mkt.min_price):
+        reasons.append(f"illiquid_{str(candidate.market).lower()}")
     if candidate.risk_reward < RISK.min_risk_reward:
         reasons.append("risk_reward_below_1.8")
     if candidate.earnings_within_48h:
@@ -64,13 +69,24 @@ def split_books(f_score, t_score, candidate, live_action,
     a = book_a(f_score, t_score, candidate)
     overlay_reasons = [r for r in (live_veto_reasons or [])
                        if r not in a["veto_reasons"]]
+    # Corrupt live confidence crashed the delta or stored NaN in the
+    # overlay measurement; corrupt = unknown (None), never a number.
+    import math
+    def _num(v):
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return None
+        return f if math.isfinite(f) else None
+    live_conf, debate = _num(live_confidence), _num(debate_modifier)
     return {
         "book_a": a,
-        "book_b": {"action": live_action, "confidence": live_confidence,
+        "book_b": {"action": live_action, "confidence": live_conf,
                    "veto_reasons": list(live_veto_reasons or []),
-                   "debate_modifier": debate_modifier,
+                   "debate_modifier": debate if debate is not None else 0.0,
                    "swarm_quorum_met": swarm_quorum_met},
-        "overlay_delta_confidence": live_confidence - a["confidence"],
+        "overlay_delta_confidence": (live_conf - a["confidence"]
+                                     if live_conf is not None else None),
         "overlay_changed_action": live_action != a["action"],
         "overlay_reasons": overlay_reasons,
     }
