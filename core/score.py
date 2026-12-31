@@ -8,7 +8,11 @@ def load_goal(path=None):
     path = path or os.path.join(os.path.dirname(__file__), "..",
                                 "state", "goal.yaml")
     goal = {}
-    for line in open(path):
+    try:
+        lines = open(path).readlines()
+    except (OSError, TypeError, ValueError):
+        return goal  # missing/corrupt goal file: no goal, never crash
+    for line in lines:
         line = line.split("#")[0].strip()
         if ":" in line:
             k, v = line.split(":", 1)
@@ -28,6 +32,8 @@ def _finite(x):
     comparisons with NaN are False), so NaN return/drawdown/Sharpe scored
     a perfect 1.0 and inf return read as "success".
     """
+    if isinstance(x, bool):
+        return None
     try:
         v = float(x)
     except (TypeError, ValueError):
@@ -36,7 +42,11 @@ def _finite(x):
 
 def composite_score(return_pct, max_dd_pct, sharpe, goal=None):
     g = load_goal() if goal is None else goal
+    if not isinstance(g, dict):
+        g = {}  # corrupt goal: components 0, never crash / fake success
     ret, dd, shp = _finite(return_pct), _finite(max_dd_pct), _finite(sharpe)
+    if dd is not None and dd < 0:
+        dd = None  # drawdown cannot be negative: corrupt, not perfect
     target = _finite(g.get("target_return_pct"))
     max_dd = _finite(g.get("max_drawdown_pct"))
     min_shp = _finite(g.get("min_sharpe"))

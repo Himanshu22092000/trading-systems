@@ -67,8 +67,13 @@ def deterministic_hypothesis(stats, config):
     # Corrupt stats/config fail closed: NaN closed compares False
     # against the minimum and would let a tiny/corrupt sample propose
     # a change; inf avg_loss would force a trail hypothesis.
+    if not isinstance(stats, dict) or not isinstance(config, dict):
+        return None
+    min_closed = load_goal().get("min_closed_trades_to_judge")
+    if not _finite(min_closed):
+        min_closed = float("inf")  # unknown minimum: never judge
     if not _finite(stats.get("closed")) \
-            or stats["closed"] < load_goal()["min_closed_trades_to_judge"]:
+            or stats["closed"] < min_closed:
         return None  # insufficient/corrupt data: observe, don't change
     if _finite(stats.get("win_rate")) and stats["win_rate"] < 35 \
             and _finite(config.get("entry_conf")) \

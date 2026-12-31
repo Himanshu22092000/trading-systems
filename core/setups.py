@@ -8,9 +8,14 @@ import pandas as pd
 from .indicators import ema, rsi
 
 def setup_tags(df: pd.DataFrame) -> list:
-    if len(df) < 60:
+    # Corrupt frame fails closed: None / missing Close / string closes
+    # crashed the scan; no tags beats a crash or wrong tags.
+    if not isinstance(df, pd.DataFrame) or len(df) < 60 \
+            or "Close" not in df.columns:
         return []
     c = df.Close
+    if not pd.api.types.is_numeric_dtype(c):
+        return []
     # Corrupt bars fail closed: an inf close otherwise tags a fake
     # breakout, and NaN/zero bars silently poison EMA/RSI while
     # pandas max() skips them. No tags beats wrong tags.
