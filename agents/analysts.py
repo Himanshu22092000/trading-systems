@@ -1,8 +1,21 @@
 """Four analyst agents. Each sees only its own data slice (temporal fence:
 callers pass point-in-time data) and returns {agent, score 0-100, stance,
 evidence[], red_flags[]}. Scores feed core.engine's fixed weights."""
+import math
+
 from core.indicators import technical_score, fundamental_score
 from core.factors import factor_score
+
+
+def _clean(data):
+    """Finite numeric fields only. Corrupt/missing values are dropped so
+    evidence formatting and the scorers never crash on feed garbage, and
+    NaN/inf never print as evidence (fail closed, like trader/personas)."""
+    if not isinstance(data, dict):
+        return {}
+    return {k: float(v) for k, v in data.items()
+            if isinstance(v, (int, float)) and not isinstance(v, bool)
+            and math.isfinite(v)}
 
 def _report(agent, score, evidence, red_flags=None):
     stance = "bullish" if score >= 65 else ("bearish" if score <= 40 else "neutral")
@@ -10,6 +23,7 @@ def _report(agent, score, evidence, red_flags=None):
             "evidence": evidence, "red_flags": red_flags or []}
 
 def fundamentals_analyst(fund: dict) -> dict:
+    fund = _clean(fund)
     score, flags = fundamental_score(fund)
     ev = []
     roe, de, pm = fund.get("returnOnEquity"), fund.get("debtToEquity"), fund.get("profitMargins")
@@ -24,14 +38,21 @@ def fundamentals_analyst(fund: dict) -> dict:
     return _report("fundamentals", score, ev, flags)
 
 def technical_analyst(tech: dict, factors: dict) -> dict:
+    tech, factors = _clean(tech), _clean(factors)
     base, fac = technical_score(tech), factor_score(factors)
     score = 0.6 * base + 0.4 * fac  # established blend, kept for digest stability
-    ev = [f"price {tech['price']:.2f} vs EMA20 {tech['ema20']:.2f} / EMA50 {tech['ema50']:.2f} / EMA200 {tech['ema200']:.2f}",
-          f"RSI {tech['rsi']:.0f}", f"MACD hist {tech['macd_hist']:+.3f}",
-          f"volume z {tech['volume_z']:+.1f}",
-          f"support {tech['support']:.2f} resistance {tech['resistance']:.2f}",
-          f"factor score {fac:.0f} (mom60 {factors['momentum_60d']*100:+.1f}%, "
-          f"vol {factors['volatility_20d']*100:.0f}%)"]
+    ev = []
+    if all(k in tech for k in ("price", "ema20", "ema50", "ema200")):
+        ev.append(f"price {tech['price']:.2f} vs EMA20 {tech['ema20']:.2f} / EMA50 {tech['ema50']:.2f} / EMA200 {tech['ema200']:.2f}")
+    if "rsi" in tech: ev.append(f"RSI {tech['rsi']:.0f}")
+    if "macd_hist" in tech: ev.append(f"MACD hist {tech['macd_hist']:+.3f}")
+    if "volume_z" in tech: ev.append(f"volume z {tech['volume_z']:+.1f}")
+    if "support" in tech and "resistance" in tech:
+        ev.append(f"support {tech['support']:.2f} resistance {tech['resistance']:.2f}")
+    if "momentum_60d" in factors and "volatility_20d" in factors:
+        ev.append(f"factor score {fac:.0f} (mom60 {factors['momentum_60d']*100:+.1f}%, "
+                  f"vol {factors['volatility_20d']*100:.0f}%)")
+    if not ev: ev.append("technical data unavailable")
     return _report("technical", score, ev)
 
 def news_analyst(market: str, ticker: str = "", name: str = "") -> dict:
