@@ -9,8 +9,12 @@ Rules that cannot be bypassed:
 - Prior config archived in state/history/, reasoning appended to
   state/hypotheses.jsonl. Paper only; no live-mode flag exists.
 """
-import os, json, datetime, shutil, sqlite3
+import os, json, datetime, shutil, sqlite3, math
 from .score import composite_score, load_goal
+
+def _finite(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) \
+        and math.isfinite(v)
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 STATE = os.path.join(ROOT, "state")
@@ -36,8 +40,11 @@ def closed_trades(market):
     out = []
     for r in rows:
         d = dict(zip(keys, r)); d["market"] = market
+        # Corrupt stored prices (None/non-numeric/non-finite/<=0) are a
+        # missing return, never a crash or an inf return_pct.
         d["return_pct"] = round((d["exit"] / d["entry"] - 1) * 100, 2) \
-            if d["entry"] else None
+            if _finite(d["entry"]) and _finite(d["exit"]) \
+            and d["entry"] > 0 and d["exit"] > 0 else None
         out.append(d)
     return out
 
@@ -57,15 +64,23 @@ def heartbeat(note=""):
 
 def deterministic_hypothesis(stats, config):
     """Fallback rules when no agent hypothesis is proposed. One variable."""
-    if stats["closed"] < load_goal()["min_closed_trades_to_judge"]:
-        return None  # insufficient data: observe, don't change
-    if stats["win_rate"] is not None and stats["win_rate"] < 35 \
+    # Corrupt stats/config fail closed: NaN closed compares False
+    # against the minimum and would let a tiny/corrupt sample propose
+    # a change; inf avg_loss would force a trail hypothesis.
+    if not _finite(stats.get("closed")) \
+            or stats["closed"] < load_goal()["min_closed_trades_to_judge"]:
+        return None  # insufficient/corrupt data: observe, don't change
+    if _finite(stats.get("win_rate")) and stats["win_rate"] < 35 \
+            and _finite(config.get("entry_conf")) \
             and config["entry_conf"] < 70:
         return {"variable": "entry_conf", "from": config["entry_conf"],
                 "to": config["entry_conf"] + 5,
                 "reason": f"win rate {stats['win_rate']}% < 35: raise bar"}
-    if stats["avg_loss_pct"] and stats["avg_win_pct"] and \
+    if _finite(stats.get("avg_loss_pct")) \
+            and _finite(stats.get("avg_win_pct")) \
+            and stats["avg_loss_pct"] and stats["avg_win_pct"] and \
             abs(stats["avg_loss_pct"]) > stats["avg_win_pct"] \
+            and _finite(config.get("trail_atr")) \
             and config["trail_atr"] > 2.0:
         return {"variable": "trail_atr", "from": config["trail_atr"],
                 "to": round(config["trail_atr"] - 0.5, 1),
@@ -77,8 +92,26 @@ def _split_half_pf(trades, mid_date):
         gw = sum(r for r in rs if r > 0)
         gl = abs(sum(r for r in rs if r <= 0))
         return round(gw / gl, 2) if gl else None
-    h2 = [t["return_pct"] for t in trades if t.get("entry_day", "") >= mid_date]
+    h2 = [t["return_pct"] for t in trades
+          if t.get("entry_day", "") >= mid_date
+          and _finite(t.get("return_pct"))]
     return pf(h2)
+
+def _gate_passed(results):
+    """Evidence gate verdict: corrupt (non-finite) PFs fail closed.
+    H2 PF may be None (no H2 losses/trades) but never NaN/inf."""
+    def ok(r):
+        if not (_finite(r.get("alt_pf")) and _finite(r.get("base_pf"))
+                and r["alt_pf"] > 0 and r["base_pf"] > 0):
+            return False
+        if r["alt_pf"] < r["base_pf"]:
+            return False
+        for k in ("alt_h2_pf", "base_h2_pf"):
+            if r.get(k) is not None and not _finite(r[k]):
+                return False
+        return r.get("alt_h2_pf") is None or r.get("base_h2_pf") is None \
+            or r["alt_h2_pf"] >= r["base_h2_pf"]
+    return bool(results) and all(ok(r) for r in results.values())
 
 def recent_lessons(ticker, market=None, limit=5):
     """TradingAgents memory pattern: pull recent closed paper-trade outcomes
@@ -121,11 +154,7 @@ def evidence_gate(hypothesis):
         alt_h2 = _split_half_pf(alt_bt["detail"], mid)
         results[market] = {"base_pf": base_pf, "alt_pf": alt_pf,
                            "base_h2_pf": base_h2, "alt_h2_pf": alt_h2}
-    passed = all(
-        r["alt_pf"] and r["base_pf"] and r["alt_pf"] >= r["base_pf"]
-        and (r["alt_h2_pf"] is None or r["base_h2_pf"] is None
-             or r["alt_h2_pf"] >= r["base_h2_pf"])
-        for r in results.values())
+    passed = _gate_passed(results)
     return {"passed": passed, "results": results}
 
 def reflect(agent_hypothesis=None, run_evidence=True):
