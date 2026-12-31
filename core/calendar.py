@@ -26,23 +26,57 @@ US_HOLIDAYS = {  # NYSE holidays
 US_EARLY_CLOSE = {"2026-11-27", "2026-12-24", "2027-11-26"}  # 13:00 ET
 HOLIDAYS = {"IN": IN_HOLIDAYS, "US": US_HOLIDAYS}
 
+def _normalise_market(market):
+    return market.upper() if isinstance(market, str) else None
+
+def _normalise_day(day):
+    """date for date/datetime/ISO-string input, else None (corrupt).
+    A datetime's isoformat() carries a time suffix, so holiday lookup
+    silently missed and Christmas counted as a trading day."""
+    if day is None:
+        return datetime.date.today()
+    if isinstance(day, datetime.datetime):
+        return day.date()
+    if isinstance(day, datetime.date):
+        return day
+    if isinstance(day, str):
+        try:
+            return datetime.date.fromisoformat(day.strip()[:10])
+        except ValueError:
+            return None
+    return None
+
 def is_trading_day(market: str, day: datetime.date = None) -> bool:
-    day = day or datetime.date.today()
+    # Unknown market / corrupt day fails closed (not a trading day),
+    # never KeyError/AttributeError taking the scan down.
+    market, day = _normalise_market(market), _normalise_day(day)
+    if market not in HOLIDAYS or day is None:
+        return False
     return day.weekday() < 5 and day.isoformat() not in HOLIDAYS[market]
 
 def next_trading_day(market: str, day: datetime.date = None) -> datetime.date:
-    day = (day or datetime.date.today()) + datetime.timedelta(days=1)
+    # Explicit error, not a hang: with fail-closed is_trading_day an
+    # unknown market would otherwise loop forever.
+    if _normalise_market(market) not in HOLIDAYS or _normalise_day(day) is None:
+        raise ValueError(f"unknown market or corrupt day: {market!r} {day!r}")
+    day = _normalise_day(day) + datetime.timedelta(days=1)
     while not is_trading_day(market, day):
         day += datetime.timedelta(days=1)
     return day
 
 def market_status(market: str, day: datetime.date = None) -> dict:
-    day = day or datetime.date.today()
-    return {"market": market, "date": day.isoformat(),
-            "calendar_known": day.year in CALENDAR_YEARS,
+    market_n, day_n = _normalise_market(market), _normalise_day(day)
+    try:
+        nxt = next_trading_day(market, day).isoformat()
+    except ValueError:
+        nxt = None
+    return {"market": market,
+            "date": day_n.isoformat() if day_n else None,
+            "calendar_known": bool(day_n) and day_n.year in CALENDAR_YEARS,
             "trading_day": is_trading_day(market, day),
-            "early_close": day.isoformat() in US_EARLY_CLOSE if market == "US" else False,
-            "next_trading_day": next_trading_day(market, day).isoformat()}
+            "early_close": bool(day_n) and market_n == "US"
+                           and day_n.isoformat() in US_EARLY_CLOSE,
+            "next_trading_day": nxt}
 
 # --- intraday session check (for live-quote use) -------------------------
 # IN: 09:15-15:30 Asia/Kolkata. US: 09:30-16:00 America/New_York
@@ -52,6 +86,10 @@ SESSIONS = {"IN": ("Asia/Kolkata", datetime.time(9, 15), datetime.time(15, 30)),
 
 def is_market_open(market: str, now: datetime.datetime = None) -> bool:
     from zoneinfo import ZoneInfo
+    market = _normalise_market(market)
+    if market not in SESSIONS or (now is not None
+                                  and not isinstance(now, datetime.datetime)):
+        return False  # unknown market / corrupt clock: closed, no crash
     tz_name, opens, closes = SESSIONS[market]
     tz = ZoneInfo(tz_name)
     local = (now.astimezone(tz) if now and now.tzinfo
