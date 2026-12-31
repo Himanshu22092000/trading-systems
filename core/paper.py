@@ -11,7 +11,7 @@ Phase 1 (29 Dec 2026):
   to neutral 50 and flagged data_quality='legacy_imputed_neutral_50'
   so calibration can exclude them instead of treating them as real.
 """
-import sqlite3, os, json, datetime
+import sqlite3, os, json, datetime, math
 DB = os.path.join(os.path.dirname(__file__), "..", "data", "paper.db")
 
 _NEW_COLS = [("price_source", "TEXT"), ("quote_time", "TEXT"),
@@ -47,6 +47,19 @@ def _ensure_unique_index(c):
     except sqlite3.IntegrityError:
         return False  # duplicates still present: run cleanup_legacy()
 
+def _finite(v):
+    """(value, corrupt): None stays legitimately missing; a present
+    but non-finite/non-numeric value becomes None and flags corrupt
+    (NaN would bind as NULL and inf would store as inf, both under
+    data_quality='ok' before this guard)."""
+    if v is None:
+        return None, False
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None, True
+    return (f, False) if math.isfinite(f) else (None, True)
+
 def record(sig: dict):
     """Record a signal once per idempotency key. Returns True if a new
     row was inserted, False if it was a same-day duplicate."""
@@ -60,6 +73,24 @@ def record(sig: dict):
     if c.execute("SELECT 1 FROM signals WHERE idem_key=?",
                  (idem,)).fetchone():
         c.close(); return False
+    nums, corrupt = {}, False
+    for name, v in (("entry", sig["entry"]), ("target", sig["target"]),
+                    ("stop_loss", sig["stop_loss"]),
+                    ("confidence", sig["confidence"]),
+                    ("risk_reward", sig["risk_reward"]),
+                    ("f_score", sig.get("fundamental_score")),
+                    ("t_score", sig.get("technical_score")),
+                    ("n_score", (agents.get("news") or {}).get("score")),
+                    ("s_score", (agents.get("sentiment") or {}).get("score")),
+                    ("debate_modifier",
+                     (sig.get("debate") or {}).get("debate_modifier")),
+                    ("book_a_confidence",
+                     (sig.get("book_a") or {}).get("confidence")),
+                    ("overlay_delta", sig.get("overlay_delta_confidence"))):
+        nums[name], bad = _finite(v)
+        corrupt = corrupt or bad
+    confidence = min(85, nums["confidence"]) \
+        if nums["confidence"] is not None else 0
     c.execute("INSERT INTO signals(ts,market,ticker,action,entry,target,stop_loss,"
               "confidence,risk_reward,veto,price_source,quote_time,swarm_consensus,"
               "git_sha,config_hash,idem_key,f_score,t_score,n_score,s_score,"
@@ -68,8 +99,8 @@ def record(sig: dict):
               "overlay_changed,fund_source) "
               "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
               (datetime.datetime.now().isoformat(), sig["market"], sig["ticker"],
-               sig["action"], sig["entry"], sig["target"], sig["stop_loss"],
-               min(85, sig["confidence"]), sig["risk_reward"],
+               sig["action"], nums["entry"], nums["target"],
+               nums["stop_loss"], confidence, nums["risk_reward"],
                json.dumps(sig["veto_reasons"]),
                sig.get("price_source"), sig.get("quote_time"),
                json.dumps({k: swarm.get(k) for k in
@@ -78,15 +109,14 @@ def record(sig: dict):
                             "dissent", "votes")}, default=str)
                if swarm else None,
                _git_sha(), config_hash(), idem,
-               sig.get("fundamental_score"), sig.get("technical_score"),
-               (agents.get("news") or {}).get("score"),
-               (agents.get("sentiment") or {}).get("score"),
-               (sig.get("debate") or {}).get("debate_modifier"),
-               "ok",
+               nums["f_score"], nums["t_score"],
+               nums["n_score"], nums["s_score"],
+               nums["debate_modifier"],
+               "corrupt_nonfinite" if corrupt else "ok",
                (sig.get("book_a") or {}).get("action"),
-               (sig.get("book_a") or {}).get("confidence"),
+               nums["book_a_confidence"],
                (sig.get("book_b") or {}).get("action"),
-               sig.get("overlay_delta_confidence"),
+               nums["overlay_delta"],
                1 if sig.get("overlay_changed_action") else 0,
                sig.get("fund_source")))
     c.commit(); c.close()
@@ -189,7 +219,13 @@ def sync_signal_outcomes(data_dir=None):
                     pnl = net if net is not None else (
                         qty * (exit_ - entry)
                         if None not in (qty, entry, exit_) else 0)
-                    outcomes[key] = "closed_win" if pnl > 0 else "closed_loss"
+                    # Corrupt P&L (inf stored in SQLite) must never
+                    # sync as a fake win.
+                    try:
+                        win = math.isfinite(float(pnl)) and pnl > 0
+                    except (TypeError, ValueError):
+                        win = False
+                    outcomes[key] = "closed_win" if win else "closed_loss"
         pc.close()
     today = datetime.date.today().isoformat()
     c = _db()
