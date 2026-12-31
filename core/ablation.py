@@ -94,8 +94,18 @@ def collect(frames: dict, market: str, fund_tickers=None,
     return pd.DataFrame(rows)
 
 
+def _finite_rows(panel, cols):
+    """Rows finite in every col: dropna keeps inf, which ranks top and
+    poisons means/PF (corrupt panel must not fake IC evidence)."""
+    mask = np.ones(len(panel), dtype=bool)
+    for c in cols:
+        mask &= np.isfinite(pd.to_numeric(panel[c], errors="coerce")
+                             .to_numpy(dtype=float))
+    return panel[mask]
+
+
 def _nw_t(ics, lag=1):
-    x = np.asarray(ics, dtype=float)
+    x = np.asarray([v for v in ics if math.isfinite(v)], dtype=float)
     n = len(x)
     if n < 3:
         return None
@@ -111,7 +121,7 @@ def _nw_t(ics, lag=1):
 def _ic_stats(panel, signal, periods):
     ics, port = [], []
     for per in periods:
-        sub = panel[(panel.period == per)].dropna(subset=[signal, "fwd"])
+        sub = _finite_rows(panel[panel.period == per], [signal, "fwd", "cost"])
         if len(sub) < 20 or sub[signal].nunique() < 5:
             continue
         ic = sub[signal].rank().corr(sub["fwd"].rank())
@@ -147,12 +157,12 @@ def ablate(panel: pd.DataFrame) -> dict:
         out[s] = {"pooled": _ic_stats(panel, s, periods),
                   "half1": _ic_stats(panel, s, h1),
                   "half2": _ic_stats(panel, s, h2),
-                  "n_obs": int(panel[s].notna().sum())}
+                  "n_obs": int(np.isfinite(pd.to_numeric(panel[s], errors="coerce")).sum())}
     return out
 
 
 def confidence_buckets(panel: pd.DataFrame) -> dict:
-    sub = panel.dropna(subset=["confidence", "fwd"]).copy()
+    sub = _finite_rows(panel, ["confidence", "fwd", "cost"]).copy()
     if sub.empty:
         return {}
     sub["net"] = sub["fwd"] - sub["cost"]
@@ -177,7 +187,7 @@ def dsr_for(panel, signal="combined_ft", n_trials=40):
     periods = sorted(panel.period.unique()) if not panel.empty else []
     port = []
     for per in periods:
-        sub = panel[panel.period == per].dropna(subset=[signal, "fwd"])
+        sub = _finite_rows(panel[panel.period == per], [signal, "fwd", "cost"])
         if len(sub) < 20:
             continue
         k = max(1, int(len(sub) * 0.2))

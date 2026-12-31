@@ -42,6 +42,11 @@ def _negated(h: str, start: int) -> bool:
     return bool(_NEGATORS & set(words)) or words[-2:] == ["rules", "out"]
 
 def classify(headline: str) -> dict:
+    # Fail closed: a corrupt (non-string) headline from a feed used to
+    # crash classify/news_score and take the whole scan down with it.
+    if not isinstance(headline, str) or not headline.strip():
+        return {"headline": headline, "events": [], "impact": 0,
+                "polarity": "neutral"}
     h = headline.lower()
     hits = []
     for event, (phrases, weight) in EVENTS.items():
@@ -61,7 +66,7 @@ def news_score(headlines: list, keywords: list = None) -> dict:
     double; generic market headlines count half. Never extreme (25-75)."""
     from .news import matches_keyword
     total, classified = 0.0, []
-    for h in headlines:
+    for h in headlines or []:
         c = classify(h)
         if c["impact"] == 0:
             continue

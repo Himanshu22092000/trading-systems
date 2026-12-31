@@ -12,7 +12,7 @@ Non-shortlisted names return a lightweight row (pre_score, stage)
 instead of a full signal — the digest prints the shortlist.
 Output dict shape for shortlisted names is unchanged.
 """
-import time
+import math, time
 from .factors import composite_rank, fundamental_factors, factors as ts_factors
 from .data import fetch_many, fundamentals_many
 
@@ -23,6 +23,23 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from config import MARKETS
 MIN_ADTV = {k: v.min_adtv for k, v in MARKETS.items()}
 MIN_PRICE = {k: v.min_price for k, v in MARKETS.items()}
+
+def stage1_eligible(tech: dict, pre_score, market: str, n_bars: int) -> bool:
+    """Liquidity/price prefilter, fail closed on corrupt values.
+
+    inf ADTV (inf volume) passed `>= floor` and took a shortlist slot
+    on a high pre-score from the remaining fields; a non-finite
+    pre-score also breaks the ranked/light sorts (NaN comparisons).
+    """
+    try:
+        adtv, price, pre = float(tech["adtv"]), float(tech["price"]), \
+            float(pre_score)
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (math.isfinite(adtv) and math.isfinite(price)
+            and math.isfinite(pre)
+            and adtv >= MIN_ADTV[market] and price >= MIN_PRICE[market]
+            and n_bars >= 60)
 
 def analyse(ticker: str, market: str, **kw) -> dict:
     from agents.pipeline import run_pipeline
@@ -48,9 +65,9 @@ def scan(universe: list, market: str, shortlist_n: int = SHORTLIST_N,
         try:
             tech, fac = technicals(df), ts_factors(df)
             pre = technical_analyst(tech, fac)["score"]
-            eligible = (tech["adtv"] >= MIN_ADTV[market]
-                        and tech["price"] >= MIN_PRICE[market]
-                        and len(df) >= 60)
+            eligible = stage1_eligible(tech, pre, market, len(df))
+            if not (isinstance(pre, (int, float)) and math.isfinite(pre)):
+                pre = 0.0  # keep ranked/light sorts well-defined
             stage1[tk] = {"df": df, "tech": tech, "fac": fac,
                           "pre_score": pre, "eligible": eligible}
             factor_table[tk] = dict(fac)
