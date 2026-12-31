@@ -134,3 +134,7 @@ wired into this repo, no keys, no orders authorised):
   token reportedly lasts a day, so scheduled digests would need a
   daily re-auth path. Groww API keys likewise not requested.
 Until then Yahoo 1m is the built-in feed, with timestamps shown.
+
+## Licence
+
+MIT — see `LICENSE`. Contributions welcome, see `CONTRIBUTING.md`.
