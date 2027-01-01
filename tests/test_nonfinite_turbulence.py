@@ -39,4 +39,11 @@ assert regime_gate([100.0] * 59 + [0.0])["risk_on"] is False
 assert regime_gate(["x"] * 70)["risk_on"] is False
 assert regime_gate([[100.0]] * 70)["risk_on"] is False
 
+# corrupt lookback: crashed, or NaN turbulence failing the gate open
+for bad_lb in ("x", None, math.nan, 1.5, 0, True, -5, 29):
+    assert turbulence_index(r, lookback=bad_lb) == float("inf"), bad_lb
+assert math.isfinite(turbulence_index(r, lookback=30))
+assert turbulence_gate(r, threshold=True)["blocked"] is True
+assert dissimilarity_index([], np.empty((40, 0))) == float("inf")
+
 print("test_nonfinite_turbulence: all pass")

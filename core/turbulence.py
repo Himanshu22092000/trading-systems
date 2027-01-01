@@ -21,6 +21,12 @@ def turbulence_index(returns: np.ndarray, lookback=252) -> float:
     if returns is None or returns.ndim != 2 or len(returns) < 60 \
             or returns.shape[1] < 3:
         return 0.0
+    # Corrupt lookback crashed, or (0/True/negative) sliced an empty or
+    # wrong history giving NaN turbulence, which compares False vs any
+    # threshold and fails the gate OPEN. Corrupt window = max stress.
+    if isinstance(lookback, bool) or not isinstance(lookback, int) \
+            or lookback < 30:
+        return float("inf")
     if not np.isfinite(returns).all():
         return float("inf")  # corrupt returns = maximal stress, never NaN
     hist, today = returns[-lookback-1:-1], returns[-1]
@@ -52,6 +58,8 @@ def turbulence_gate(returns: np.ndarray, threshold=None) -> dict:
     if threshold is not None:
         # A NaN/inf threshold compares False against any turbulence,
         # failing OPEN; a negative one is not a real stress bound.
+        if isinstance(threshold, bool):
+            threshold = float("nan")  # bool is not a real stress bound
         try:
             threshold = float(threshold)
         except (TypeError, ValueError):
@@ -77,6 +85,8 @@ def dissimilarity_index(features_today, features_history) -> float:
         return float("inf")
     if hist.ndim != 2 or len(hist) < 30:
         return 0.0
+    if hist.shape[1] == 0:
+        return float("inf")  # zero features: mean of empty = NaN, not OOD-safe
     if today.ndim != 1 or today.shape[0] != hist.shape[1]:
         return float("inf")  # mismatched feature vector = OOD, not a crash
     if not (np.isfinite(hist).all() and np.isfinite(today).all()):
