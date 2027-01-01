@@ -21,9 +21,23 @@ class PaperOnlyError(RuntimeError): pass
 
 def _now(): return datetime.datetime.now().isoformat(timespec="seconds")
 
+def _num(x):
+    """Finite real number (numeric strings ok, bool/NaN/inf never)."""
+    if isinstance(x, bool): return None
+    if isinstance(x, (int, float)):
+        return float(x) if math.isfinite(x) else None
+    if isinstance(x, str):
+        try: v = float(x.strip())
+        except ValueError: return None
+        return v if math.isfinite(v) else None
+    return None
+
+def _symbol(x):
+    return x.strip().upper() if isinstance(x, str) and x.strip() else None
+
 def _db(path=None):
     path = path or os.path.join(DATA, "mirrors.db")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    d = os.path.dirname(os.path.abspath(path)); os.makedirs(d, exist_ok=True)
     c = sqlite3.connect(path); c.row_factory = sqlite3.Row
     c.executescript("""
     CREATE TABLE IF NOT EXISTS mirror_orders(
@@ -39,11 +53,11 @@ def _db(path=None):
     """); c.commit(); return c
 
 def normalize_us(symbol):
-    s = str(symbol).strip().upper()
+    s = _symbol(symbol)
+    if not s: raise ValueError("invalid symbol")
     return s.replace("-", ".")  # BRK-B -> BRK.B on Alpaca
 
-def desired_us_positions(db_path=None):
-    path = db_path or os.path.join(DATA, "paper_us.db")
+def _desired(path, normalize):
     if not os.path.exists(path): return []
     c = sqlite3.connect(path); c.row_factory = sqlite3.Row
     try:
@@ -52,34 +66,32 @@ def desired_us_positions(db_path=None):
     finally: c.close()
     out = []
     for r in rows:
-        qty = r["qty"]
-        if not isinstance(qty, (int, float)) or isinstance(qty, bool) \
-           or not math.isfinite(qty) or qty <= 0: continue
-        out.append({"symbol": normalize_us(r["ticker"]), "qty": float(qty),
-                    "entry": r["entry"], "stop_loss": r["stop_loss"],
-                    "target": r["target"]})
+        sym, qty = _symbol(r["ticker"]), _num(r["qty"])
+        if not sym or qty is None or qty <= 0: continue
+        out.append({"symbol": normalize(sym), "qty": qty,
+                    "entry": _num(r["entry"]), "stop_loss": _num(r["stop_loss"]),
+                    "target": _num(r["target"])})
     return out
 
+def desired_us_positions(db_path=None):
+    return _desired(db_path or os.path.join(DATA, "paper_us.db"),
+                    lambda s: s.replace("-", "."))  # BRK-B -> BRK.B on Alpaca
+
 def desired_in_positions(db_path=None):
-    path = db_path or os.path.join(DATA, "paper_in.db")
-    if not os.path.exists(path): return []
-    c = sqlite3.connect(path); c.row_factory = sqlite3.Row
-    try:
-        rows = c.execute("SELECT ticker,qty,entry,stop_loss,target FROM positions "
-                         "WHERE shadow=0 AND status='open'").fetchall()
-    finally: c.close()
-    return [{"symbol": str(r["ticker"]).replace(".NS", ""), "qty": float(r["qty"]),
-             "entry": r["entry"], "stop_loss": r["stop_loss"],
-             "target": r["target"]} for r in rows if r["qty"] and r["qty"] > 0]
+    return _desired(db_path or os.path.join(DATA, "paper_in.db"),
+                    lambda s: s[:-3] if s.endswith(".NS") else s)
 
 def validate_paper_env(env=None):
     env = os.environ if env is None else env
-    base = (env.get("APCA_API_BASE_URL") or PAPER_BASE).rstrip("/")
+    if not hasattr(env, "get"): raise PaperOnlyError("invalid env")
+    base = str(env.get("APCA_API_BASE_URL") or PAPER_BASE).strip().rstrip("/")
     if base != PAPER_BASE:
         raise PaperOnlyError(f"refusing non-paper Alpaca endpoint: {base}")
-    if str(env.get("ALPACA_PAPER_TRADE", "true")).lower() in ("false", "0", "live"):
+    if str(env.get("ALPACA_PAPER_TRADE", "true")).strip().lower() in \
+            ("false", "0", "no", "off", "live"):
         raise PaperOnlyError("refusing ALPACA_PAPER_TRADE=false/live")
-    if str(env.get("ALPACA_LIVE", "")).lower() in ("1", "true", "yes"):
+    if str(env.get("ALPACA_LIVE", "")).strip().lower() in \
+            ("1", "true", "yes", "on", "live"):
         raise PaperOnlyError("refusing ALPACA_LIVE")
     return PAPER_BASE
 
@@ -112,19 +124,28 @@ class AlpacaPaperClient:
             "APCA-API-KEY-ID": self.key_id, "APCA-API-SECRET-KEY": self.secret,
             "Content-Type": "application/json", "Accept": "application/json"}, body)
         if status >= 400:
-            raise RuntimeError(f"Alpaca paper {method} {path} -> {status}: "
-                               f"{(data or {}).get('message', data)}")
+            msg = data.get("message", data) if isinstance(data, dict) else data
+            raise RuntimeError(f"Alpaca paper {method} {path} -> {status}: {msg}")
         return data
     def account(self):
         acct = self.call("GET", "/v2/account")
-        num = str(acct.get("account_number") or "")
-        # Paper account numbers are PA-prefixed; anything else fails closed.
-        if num and not num.upper().startswith("PA"):
-            raise PaperOnlyError("refusing non-paper Alpaca account")
+        num = acct.get("account_number") if isinstance(acct, dict) else None
+        # Paper account numbers are PA-prefixed; missing/other fails closed.
+        if not isinstance(num, str) or not num.strip().upper().startswith("PA"):
+            raise PaperOnlyError("refusing non-paper/unknown Alpaca account")
         return acct
     def positions(self):
-        return {normalize_us(p["symbol"]): float(p["qty"])
-                for p in self.call("GET", "/v2/positions")}
+        data = self.call("GET", "/v2/positions")
+        if not isinstance(data, list):
+            raise PaperOnlyError("corrupt Alpaca positions payload; aborting mirror")
+        out = {}
+        for p in data:
+            sym = _symbol(p.get("symbol")) if isinstance(p, dict) else None
+            qty = _num(p.get("qty")) if isinstance(p, dict) else None
+            if not sym or qty is None:
+                raise PaperOnlyError("corrupt Alpaca position row; aborting mirror")
+            out[normalize_us(sym)] = qty
+        return out
     def order_by_client_id(self, cid):
         q = urllib.parse.urlencode({"client_order_id": cid})
         try: return self.call("GET", f"/v2/orders:by_client_order_id?{q}")
@@ -132,18 +153,36 @@ class AlpacaPaperClient:
             if "-> 404" in str(e): return None
             raise
     def submit(self, payload):
-        if payload.get("side") not in ("buy", "sell"):
-            raise PaperOnlyError("invalid side")
+        if not isinstance(payload, dict) or payload.get("side") not in ("buy", "sell") \
+           or not _symbol(payload.get("symbol")) \
+           or (_num(payload.get("qty")) or 0) <= 0:
+            raise PaperOnlyError("invalid order payload")
         return self.call("POST", "/v2/orders", payload)
 
 def reconcile_plan(desired, actual, managed=None):
     """Delta orders to make Alpaca paper == engine US book.
     Extraneous symbols are only closed if previously managed by us."""
-    want = {d["symbol"]: d for d in desired}
-    managed = set(managed or [])
+    if not isinstance(desired, (list, tuple)) or not isinstance(actual, dict):
+        raise ValueError("corrupt desired/actual positions; aborting mirror")
+    want = {}
+    for d in desired:
+        sym = _symbol(d.get("symbol")) if isinstance(d, dict) else None
+        qty = _num(d.get("qty")) if isinstance(d, dict) else None
+        if not sym or qty is None or qty < 0:
+            raise ValueError("corrupt desired position; aborting mirror")
+        want[normalize_us(sym)] = {**d, "symbol": normalize_us(sym), "qty": qty}
+    clean_actual = {}
+    for sym, qty in actual.items():
+        s2, q2 = _symbol(sym), _num(qty)
+        if not s2 or q2 is None:
+            raise ValueError("corrupt actual position; aborting mirror")
+        clean_actual[normalize_us(s2)] = q2
+    actual = clean_actual
+    if isinstance(managed, str): managed = [managed]
+    managed = {normalize_us(m) for m in (managed or []) if _symbol(m)}
     plan = []
     for sym, d in sorted(want.items()):
-        delta = d["qty"] - float(actual.get(sym, 0))
+        delta = d["qty"] - actual.get(sym, 0.0)
         if abs(delta) < 1e-9: continue
         plan.append({"symbol": sym, "side": "buy" if delta > 0 else "sell",
                      "qty": abs(delta), "desired_qty": d["qty"],
@@ -156,18 +195,26 @@ def reconcile_plan(desired, actual, managed=None):
                          "entry": None, "stop_loss": None, "target": None})
     return plan
 
+def _fmt(x): return str(int(x)) if float(x).is_integer() else str(x)
+
 def _client_order_id(item, day=None):
     day = day or datetime.date.today().isoformat()
-    raw = f"eywa-paper|{day}|{item['symbol']}|{item['side']}|{item['qty']}|{item['desired_qty']}"
+    raw = (f"eywa-paper|{day}|{item['symbol']}|{item['side']}|"
+           f"{_fmt(item['qty'])}|{_fmt(item['desired_qty'])}")
     return "eywa-paper-" + hashlib.sha256(raw.encode()).hexdigest()[:24]
 
 def order_payload(item):
-    payload = {"symbol": item["symbol"], "qty": str(item["qty"]),
+    if not isinstance(item, dict): raise PaperOnlyError("invalid order item")
+    sym, qty, dq = _symbol(item.get("symbol")), _num(item.get("qty")), _num(item.get("desired_qty"))
+    if not sym or item.get("side") not in ("buy", "sell") or qty is None \
+       or qty <= 0 or dq is None or dq < 0:
+        raise PaperOnlyError("invalid order item")
+    item = {**item, "symbol": sym, "qty": qty, "desired_qty": dq}
+    payload = {"symbol": sym, "qty": _fmt(qty),
                "side": item["side"], "type": "market", "time_in_force": "day",
                "client_order_id": _client_order_id(item)}
-    e, s, t = item.get("entry"), item.get("stop_loss"), item.get("target")
-    if item["side"] == "buy" and all(isinstance(x, (int, float)) and math.isfinite(x)
-                                     for x in (e, s, t)) and s < e < t:
+    e, s, t = (_num(item.get(k)) for k in ("entry", "stop_loss", "target"))
+    if item["side"] == "buy" and None not in (e, s, t) and 0 < s < e < t:
         payload.update({"order_class": "bracket",
                         "take_profit": {"limit_price": str(round(t, 2))},
                         "stop_loss": {"stop_price": str(round(s, 2))}})
@@ -177,6 +224,7 @@ def sync_alpaca(execute=False, client=None, desired=None, ledger_path=None, env=
     """Dry-run by default. Execute only with explicit flag + secure keys."""
     env = os.environ if env is None else env
     validate_paper_env(env)
+    execute = execute is True  # "false"/1/truthy strings never execute
     desired = desired_us_positions() if desired is None else desired
     client = client or AlpacaPaperClient(env=env)
     if not client.configured:
@@ -234,12 +282,14 @@ def refresh_manual_tasks(ledger_path=None):
     c.commit(); c.close(); return made
 
 def confirm_manual(platform, symbol, external_ref, ledger_path=None):
-    if platform not in PLATFORMS or not str(external_ref).strip():
-        raise ValueError("platform + external_ref required; never confirm without read-back ref")
+    platform = platform.strip().lower() if isinstance(platform, str) else None
+    if platform not in PLATFORMS or not _symbol(symbol) \
+       or not isinstance(external_ref, (str, int)) or not str(external_ref).strip():
+        raise ValueError("platform + symbol + external_ref required; never confirm without read-back ref")
     c = _db(ledger_path)
     cur = c.execute("UPDATE manual_tasks SET status='confirmed',external_ref=?,updated=? "
                     "WHERE platform=? AND symbol=? AND status!='confirmed'",
-                    (str(external_ref), _now(), platform, symbol.upper()))
+                    (str(external_ref), _now(), platform, _symbol(symbol)))
     c.commit(); n = cur.rowcount; c.close(); return n
 
 def mirror_status(ledger_path=None, env=None):
