@@ -65,8 +65,9 @@ def dsr_from_curve(curve, n_trials=GATE["n_trials_dsr"]):
     # Corrupt curve (non-finite / zero / negative point) is undefined,
     # not DSR 0.0: a -5 or 0 point previously reported a real-looking
     # 0.0 instead of None.
-    if any(not isinstance(v, (int, float)) or not math.isfinite(v)
-           or v <= 0 for v in curve):
+    if not isinstance(curve, (list, tuple)) or any(
+            isinstance(v, bool) or not isinstance(v, (int, float))
+            or not math.isfinite(v) or v <= 0 for v in curve):
         return None
     rets = [curve[i] / curve[i - 1] - 1 for i in range(1, len(curve))]
     if len(rets) < 30:
@@ -201,33 +202,69 @@ def forward_paper(data_dir=None):
     signal statuses are reported separately and never counted."""
     base = data_dir or os.path.join(os.path.dirname(__file__), "..", "data")
     out = {}
+    def num(v):
+        return (not isinstance(v, bool)
+                and isinstance(v, (int, float)) and math.isfinite(v))
     for market in ("IN", "US"):
         db = os.path.join(base, f"paper_{market.lower()}.db")
-        c = sqlite3.connect(db); c.row_factory = sqlite3.Row
-        cols = {r[1] for r in c.execute("PRAGMA table_info(positions)")}
-        rows = [dict(r) for r in c.execute(
-            "SELECT * FROM positions WHERE shadow=0 AND status='closed'")]
-        open_n = c.execute(
-            "SELECT COUNT(*) FROM positions WHERE shadow=0 "
-            "AND status='open'").fetchone()[0]
-        shadow_closed = c.execute(
-            "SELECT COUNT(*) FROM positions WHERE shadow=1 "
-            "AND status='closed'").fetchone()[0]
-        c.close()
-        rets = []
+        empty = {"closed_real": 0, "open_real": 0,
+                 "closed_shadow_not_counted": 0, "expectancy_pct": None,
+                 "net_pnl_total": None, "position_columns": []}
+        # Missing DB/table = no evidence, never a crash; plain connect
+        # also CREATED the file, faking an existing empty book.
+        if not os.path.isfile(db):
+            out[market] = empty
+            continue
+        try:
+            c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+            c.row_factory = sqlite3.Row
+            cols = {r[1] for r in c.execute(
+                "PRAGMA table_info(positions)")}
+            if not cols:
+                c.close()
+                out[market] = empty
+                continue
+            rows = [dict(r) for r in c.execute(
+                "SELECT * FROM positions WHERE shadow=0 "
+                "AND status='closed'")]
+            open_n = c.execute(
+                "SELECT COUNT(*) FROM positions WHERE shadow=0 "
+                "AND status='open'").fetchone()[0]
+            shadow_closed = c.execute(
+                "SELECT COUNT(*) FROM positions WHERE shadow=1 "
+                "AND status='closed'").fetchone()[0]
+            c.close()
+        except sqlite3.Error:
+            out[market] = empty
+            continue
+        rets, corrupt = [], 0
         for r in rows:
-            if r.get("net_pnl") is not None and r["qty"] and r["entry"]:
-                rets.append(r["net_pnl"] / (r["qty"] * r["entry"]) * 100)
-            elif r.get("exit") and r["entry"]:
+            if r.get("net_pnl") is not None:
+                # Present-but-corrupt P&L is corrupt, not a cue to
+                # fall back to exit/entry and hide it.
+                if num(r["net_pnl"]) and num(r.get("qty")) \
+                        and num(r.get("entry")) and r["qty"] \
+                        and r["entry"]:
+                    rets.append(
+                        r["net_pnl"] / (r["qty"] * r["entry"]) * 100)
+                else:
+                    corrupt += 1
+            elif num(r.get("exit")) and num(r.get("entry")) \
+                    and r["entry"]:
                 rets.append((r["exit"] / r["entry"] - 1) * 100)
+            else:
+                corrupt += 1  # string/NaN/bool P&L crashed before
         out[market] = {
             "closed_real": len(rows), "open_real": open_n,
             "closed_shadow_not_counted": shadow_closed,
+            # Any corrupt closed row makes expectancy unknown (None),
+            # so the gate fails closed instead of averaging the rest.
             "expectancy_pct": (round(sum(rets) / len(rets), 3)
-                               if rets else None),
+                               if rets and not corrupt else None),
             "net_pnl_total": (round(sum(r["net_pnl"] for r in rows
-                                        if r.get("net_pnl") is not None), 2)
-                              if rows else None),
+                                        if num(r.get("net_pnl"))), 2)
+                              if rows and not corrupt else None),
+            "corrupt_closed_rows": corrupt,
             "position_columns": sorted(cols)}
     return out
 
@@ -300,7 +337,25 @@ def gate_verdict(markets: dict, paper: dict, parity: dict) -> dict:
     # proven / ready with no market evaluated and no paper trades.
     # Both markets must be present, and every metric finite.
     def fin(v):
-        return isinstance(v, (int, float)) and math.isfinite(v)
+        # bool is an int subclass: expectancy_pct=True read as +1 and
+        # max_drawdown_pct=True as 1% before this guard.
+        return (not isinstance(v, bool)
+                and isinstance(v, (int, float)) and math.isfinite(v))
+    if not isinstance(markets, dict):
+        markets = {}
+    if not isinstance(paper, dict):
+        paper = {}
+    if not isinstance(parity, dict):
+        parity = {}
+    # Non-dict per-market entries crashed on .get; treat as missing.
+    markets = {m: (v if isinstance(v, dict) else {})
+               for m, v in markets.items()}
+    paper = {m: (v if isinstance(v, dict) else {})
+             for m, v in paper.items()}
+    for m in markets:
+        for k in ("strategy_equity", "trade_metrics_taken"):
+            if not isinstance(markets[m].get(k), dict):
+                markets[m] = {**markets[m], k: {}}
     both = all(m in markets for m in ("IN", "US"))
     both_paper = all(m in paper for m in ("IN", "US"))
     crit = {}
