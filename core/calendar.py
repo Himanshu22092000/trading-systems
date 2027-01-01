@@ -1,5 +1,8 @@
 """Market calendars: weekend + holiday checks for IN (NSE) and US (NYSE).
 Holiday lists cover 2026/2027 only (see CALENDAR_YEARS); verify each January.
+IN 2026: NSE circulars NSE/CMTR/71775 (12 Dec 2025) + NSE/CMTR/72260
+(12 Jan 2026, added Thu 15 Jan Maharashtra municipal elections) — 16 weekday
+closures; Sun 8 Nov 2026 was Muhurat trading, not a closure.
 IN 2027: NSE circular NSE/CMTR/78111 (ref 173/2026, 22 Dec 2026), Capital
 Market segment — weekday closures only; weekend holidays need no entry, and
 29 Oct 2027 is closed for regular trading (Muhurat session only, time TBA).
@@ -10,9 +13,9 @@ import datetime
 CALENDAR_YEARS = {2026, 2027}  # years the lists below are verified for
 
 IN_HOLIDAYS = {  # NSE trading holidays (weekday closures)
-    "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31", "2026-04-03",
+    "2026-01-15", "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31", "2026-04-03",
     "2026-04-14", "2026-05-01", "2026-05-28", "2026-06-26", "2026-09-14",
-    "2026-10-02", "2026-10-20", "2026-11-08", "2026-11-10", "2026-11-24",
+    "2026-10-02", "2026-10-20", "2026-11-10", "2026-11-24",
     "2026-12-25",
     "2027-01-26", "2027-03-10", "2027-03-22", "2027-03-26", "2027-04-14",
     "2027-04-15", "2027-04-19", "2027-05-17", "2027-06-16", "2027-10-29",
