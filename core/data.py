@@ -6,6 +6,25 @@ CACHE = os.path.join(os.path.dirname(__file__), "..", "data", "cache")
 os.makedirs(CACHE, exist_ok=True)
 UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)"}
 
+def _finite_num(v):
+    """Real finite number or None; bool/str/NaN/inf are corrupt, never money."""
+    import math
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return float(v) if math.isfinite(v) else None
+
+def _ticker_list(tickers):
+    if isinstance(tickers, str):
+        return [tickers] if tickers else []
+    try:
+        return list(tickers)
+    except TypeError:
+        return []
+
+def _workers(workers, default):
+    n = _finite_num(workers)
+    return max(1, int(n)) if n is not None else default
+
 def _get(url):
     req = urllib.request.Request(url, headers=UA)
     with urllib.request.urlopen(req, timeout=20) as r:
@@ -17,10 +36,20 @@ def _adjust_ohlc(df: pd.DataFrame, adjclose) -> pd.DataFrame:
     returns then include dividends instead of silently dropping them
     (fix 25 Dec 2026: unadjusted closes understated total return,
     esp. high-yield IN/US names). Pure function, unit-tested."""
-    if adjclose is None or len(adjclose) != len(df):
+    try:
+        if adjclose is None or isinstance(adjclose, (str, bytes)) \
+                or len(adjclose) != len(df):
+            return df
+    except TypeError:
         return df
-    adj = pd.Series(adjclose, index=df.index, dtype=float)
-    ratio = (adj / df.Close).where(df.Close > 0)
+    _raw = list(adjclose)
+    adj = pd.to_numeric(pd.Series(
+        [None if isinstance(v, bool) else v for v in _raw], index=df.index),
+        errors="coerce")
+    close = pd.to_numeric(df.Close, errors="coerce")
+    import numpy as _np
+    valid = _np.isfinite(adj) & (adj > 0) & _np.isfinite(close) & (close > 0)
+    ratio = (adj / close).where(valid)
     if ratio.isna().all():
         return df
     out = df.copy()
@@ -96,8 +125,8 @@ def fetch_many(tickers, range_="1y", workers=10, max_age_h=12) -> dict:
             return tk, ohlcv(tk, range_=range_, max_age_h=max_age_h, pace=False)
         except Exception as e:
             return tk, e
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        return dict(ex.map(one, tickers))
+    with ThreadPoolExecutor(max_workers=_workers(workers, 10)) as ex:
+        return dict(ex.map(one, _ticker_list(tickers)))
 
 def fundamentals_many(tickers, workers=5, max_age_h=24) -> dict:
     """{ticker: dict or Exception}; only ever call for a shortlist."""
@@ -107,8 +136,8 @@ def fundamentals_many(tickers, workers=5, max_age_h=24) -> dict:
             return tk, fundamentals(tk, max_age_h=max_age_h, pace=False)
         except Exception as e:
             return tk, e
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        return dict(ex.map(one, tickers))
+    with ThreadPoolExecutor(max_workers=_workers(workers, 5)) as ex:
+        return dict(ex.map(one, _ticker_list(tickers)))
 
 
 # ---- point-in-time fundamentals (SEC EDGAR, free, no key) ------------------
@@ -154,10 +183,29 @@ def edgar_facts(ticker: str, max_age_h=24*7) -> dict:
     return data
 
 def _pit_rows(facts, concept, as_of):
-    units = facts.get("facts", {}).get("us-gaap", {}).get(concept, {}) \
-                 .get("units", {})
-    return [r for rows in units.values() for r in rows
-            if r.get("filed", "9999") <= as_of and r.get("form") in ("10-K", "10-Q")]
+    if not isinstance(facts, dict) or not isinstance(as_of, str):
+        return []
+    node = facts.get("facts")
+    node = node.get("us-gaap") if isinstance(node, dict) else None
+    node = node.get(concept) if isinstance(node, dict) else None
+    units = node.get("units") if isinstance(node, dict) else None
+    if not isinstance(units, dict):
+        return []
+    out = []
+    for rows in units.values():
+        if not isinstance(rows, (list, tuple)):
+            continue
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            filed, val = r.get("filed"), _finite_num(r.get("val"))
+            if val is None or not isinstance(filed, str) or filed > as_of \
+                    or r.get("form") not in ("10-K", "10-Q"):
+                continue
+            if r.get("end") is not None and not isinstance(r.get("end"), str):
+                continue
+            out.append({**r, "val": val})
+    return out
 
 def _row_days(r):
     """Duration in days for flow XBRL rows, or None for instant/partial dicts."""
@@ -244,7 +292,9 @@ def fundamentals_as_of(ticker: str, market: str, as_of: str, facts=None) -> dict
     pit=False marker; backtests must treat India F-score as approximate
     (TODO: NSE/BSE announcement-date archive built from day 1)."""
     if market != "US":
-        f = fundamentals(ticker); f["pit"] = False; f["as_of"] = as_of
+        f = fundamentals(ticker)
+        f = dict(f) if isinstance(f, dict) else {}
+        f["pit"] = False; f["as_of"] = as_of
         return f
     if facts is None:
         facts = edgar_facts(ticker)
@@ -284,7 +334,9 @@ def fundamentals_as_of(ticker: str, market: str, as_of: str, facts=None) -> dict
     fcf = (ocf - capex) if (ocf is not None and capex is not None
                             and _same_period(ocf_end, cap_end)) else ocf
     # Detect banks/depository institutions where deposits/loans distort D/E & OCF
-    gaap = facts.get("facts", {}).get("us-gaap", {})
+    _node = facts.get("facts") if isinstance(facts, dict) else None
+    gaap = _node.get("us-gaap") if isinstance(_node, dict) else None
+    gaap = gaap if isinstance(gaap, dict) else {}
     is_fin = any(k in gaap for k in (
         "Deposits", "InterestAndDividendIncomeOperating",
         "LoansAndLeasesReceivableNetReportedAmount"))
@@ -302,7 +354,7 @@ def fundamentals_as_of(ticker: str, market: str, as_of: str, facts=None) -> dict
         "revenueGrowth": _pit_growth(facts, as_of),
         "trailingPE": None,  # need price/PIT shares
         "sector": "Financial Services" if is_fin else None,
-        "shortName": facts.get("entityName"),
+        "shortName": facts.get("entityName") if isinstance(facts, dict) else None,
     }
 
 
@@ -345,15 +397,35 @@ def india_fundamentals_as_of(ticker: str, as_of: str, lag_days=60,
     import datetime as _dt
     if statements is None:
         statements = india_statements(ticker)
-    cutoff = _dt.date.fromisoformat(as_of) - _dt.timedelta(days=lag_days)
+    if not isinstance(statements, dict):
+        statements = {}
+    lag = _finite_num(lag_days)
+    try:
+        cutoff = _dt.date.fromisoformat(as_of) - _dt.timedelta(
+            days=int(lag) if lag is not None and lag >= 0 else 60)
+    except (TypeError, ValueError):
+        cutoff = None
+    def _rows(key):
+        node = statements.get(key)
+        if cutoff is None or not isinstance(node, dict):
+            return []
+        out = []
+        for d, v in node.items():
+            val = _finite_num(v)
+            if val is None or not isinstance(d, str):
+                continue
+            try:
+                day = _dt.date.fromisoformat(d)
+            except ValueError:
+                continue
+            if day <= cutoff:
+                out.append((d, val))
+        return sorted(out)
     def latest(key):
-        rows = [(d, v) for d, v in (statements.get(key) or {}).items()
-                if v is not None and _dt.date.fromisoformat(d) <= cutoff]
-        return max(rows)[1] if rows else None
+        rows = _rows(key)
+        return rows[-1][1] if rows else None
     def series(key):
-        return sorted((d, v) for d, v in (statements.get(key) or {}).items()
-                      if v is not None
-                      and _dt.date.fromisoformat(d) <= cutoff)
+        return _rows(key)
     rev, net = latest("revenue"), latest("net_income")
     eq, debt = latest("equity"), latest("total_debt")
     revs = series("revenue")

@@ -18,10 +18,16 @@ _STOPWORDS = {"the", "a", "an", "new", "and", "of", "in", "on", "at", "for", "us
 
 def matches_keyword(headline: str, keywords: list) -> bool:
     """Word-boundary match avoiding false positives on short words/tickers."""
-    if not keywords:
+    if not isinstance(headline, str) or not keywords:
+        return False
+    if isinstance(keywords, str):
+        keywords = [keywords]
+    if not isinstance(keywords, (list, tuple, set)):
         return False
     for k in keywords:
-        k = (k or "").strip()
+        if not isinstance(k, str):
+            continue
+        k = k.strip()
         if not k or k.lower() in _STOPWORDS:
             continue
         if len(k) <= 2:
@@ -33,10 +39,18 @@ def matches_keyword(headline: str, keywords: list) -> bool:
     return False
 
 def headlines(market: str) -> list:
+    if market not in FEEDS:  # unknown/corrupt market: no news, never crash/traverse
+        return []
     os.makedirs(CACHE, exist_ok=True)
     path = os.path.join(CACHE, f"news_{market}.json")
     if os.path.exists(path) and time.time()-os.path.getmtime(path) < CACHE_TTL:
-        return json.load(open(path))
+        try:
+            cached = json.load(open(path))
+        except Exception:
+            cached = None
+        if isinstance(cached, list):
+            return [h for h in cached if isinstance(h, str)]
+        # corrupt cache falls through to a refetch
     out = []
     for url in FEEDS[market]:
         try:
@@ -55,7 +69,7 @@ def headlines(market: str) -> list:
     return out
 
 def sentiment_score(market: str, keywords: list = None) -> float:
-    hs = headlines(market)
+    hs = [h for h in headlines(market) if isinstance(h, str)]
     if keywords:
         hs = [h for h in hs if matches_keyword(h, keywords)] or hs
     pos = sum(len(POS & set(re.findall(r"[a-z]+", h.lower()))) for h in hs)
