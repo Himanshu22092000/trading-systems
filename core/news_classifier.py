@@ -65,8 +65,15 @@ def news_score(headlines: list, keywords: list = None) -> dict:
     """Damped 0-100 score from classified events. Relevant headlines count
     double; generic market headlines count half. Never extreme (25-75)."""
     from .news import matches_keyword
+    # Fail closed: a bare-string headline must be one headline, not
+    # iterated per character (silently scoring neutral); any other
+    # non-list container (int/dict/...) abstains instead of crashing.
+    if isinstance(headlines, str):
+        headlines = [headlines]
+    elif not isinstance(headlines, (list, tuple)):
+        headlines = []
     total, classified = 0.0, []
-    for h in headlines or []:
+    for h in headlines:
         c = classify(h)
         if c["impact"] == 0:
             continue
@@ -77,13 +84,31 @@ def news_score(headlines: list, keywords: list = None) -> dict:
     return {"score": round(score, 1), "classified": classified[:10],
             "event_count": len(classified)}
 
+_ARCHIVE_MARKETS = {"IN", "US"}  # must match core.news.FEEDS keys
+
 def archive_headlines(market: str, headlines: list, date_str: str):
     """Append today's headlines to a dated archive so future backtests have
     point-in-time news instead of the RSS mirage (only today's feed)."""
-    import os, json
-    path = os.path.join(os.path.dirname(__file__), "..", "data",
-                        f"news_archive_{market}.jsonl")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    import datetime, os, json
+    # Fail closed: market goes into a file path, so an unvalidated value
+    # ("../../x") is path traversal. Allowlist only; corrupt date or
+    # headline container writes nothing rather than archiving garbage.
+    if not isinstance(market, str) or market not in _ARCHIVE_MARKETS:
+        return
+    try:
+        datetime.date.fromisoformat(date_str)
+    except (TypeError, ValueError):
+        return
+    if isinstance(headlines, str):
+        headlines = [headlines]
+    elif not isinstance(headlines, (list, tuple)):
+        return
+    data_dir = os.path.realpath(os.path.join(os.path.dirname(__file__),
+                                             "..", "data"))
+    path = os.path.join(data_dir, f"news_archive_{market}.jsonl")
+    if os.path.dirname(os.path.realpath(path)) != data_dir:
+        return
+    os.makedirs(data_dir, exist_ok=True)
     seen = set()
     if os.path.exists(path):
         for line in open(path):
@@ -93,5 +118,6 @@ def archive_headlines(market: str, headlines: list, date_str: str):
                 pass
     with open(path, "a") as f:
         for h in headlines:
-            if h not in seen:
+            if isinstance(h, str) and h.strip() and h not in seen:
+                seen.add(h)
                 f.write(json.dumps({"date": date_str, "headline": h}) + "\n")
