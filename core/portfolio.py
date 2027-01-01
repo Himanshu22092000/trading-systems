@@ -71,6 +71,12 @@ def _db(market):
     c.commit()
     return c
 
+def _finite(value):
+    """Real finite number only: bool/str/None/NaN/inf are corrupt."""
+    import math
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value))
+
 def _costs(market, adtv=None, stored_slippage=None):
     """ADTV-bucketed slippage (config.py); stored per-position slippage
     wins on exit so entry/exit use the same bucket as backtest."""
@@ -163,15 +169,30 @@ def consider_signal(sig, sector=None, prices=None, returns_map=None):
     """Apply runtime clamps to a signal; open a paper (or shadow) position.
     Returns dict describing what happened. Never places a real order.
     Every non-opening BUY/shadow candidate is rejection-logged."""
-    market = sig["market"]
-    shadow = (sig["action"] != "BUY" and bool(sig.get("veto_reasons"))
-              and sig.get("confidence", 100) >= 50)
+    # Fail closed on corrupt signals: non-dict/unknown-market/string
+    # confidence crashed the scan, and a NaN target opened a position
+    # that could never target-exit. Unknown market must never reach
+    # _db (its name becomes a file path).
+    if not isinstance(sig, dict):
+        return {"opened": False, "reason": "invalid_signal"}
+    market = sig.get("market")
+    if market not in MARKETS:
+        return {"opened": False, "reason": "invalid_market"}
+    if not isinstance(sig.get("ticker"), str) or not sig["ticker"]:
+        return {"opened": False, "reason": "invalid_ticker"}
+    conf = sig.get("confidence", 100)
+    shadow = (sig.get("action") != "BUY" and bool(sig.get("veto_reasons"))
+              and _finite(conf) and conf >= 50)
     def reject(reason):
-        if sig["action"] == "BUY" or shadow:
+        if sig.get("action") == "BUY" or shadow:
             _log_rejection(market, sig, shadow, reason)
         return {"opened": False, "reason": reason, "shadow": shadow}
-    if sig["action"] != "BUY" and not shadow:
+    if sig.get("action") != "BUY" and not shadow:
         return {"opened": False, "reason": "not_a_buy"}
+    if not (_finite(sig.get("entry")) and sig["entry"] > 0
+            and _finite(sig.get("target")) and sig["target"] > sig["entry"]
+            and _finite(sig.get("stop_loss")) and 0 < sig["stop_loss"] < sig["entry"]):
+        return reject("invalid_levels")
     if sig.get("turbulence_blocked"):
         return reject("turbulence_stress_gate")
     if sig.get("regime_blocked"):
@@ -274,7 +295,7 @@ def consider_signal(sig, sector=None, prices=None, returns_map=None):
     cost_amount = round(sizing.position_value * fee_rt, 2)
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     delayed = 1 if (sig.get("price_source") == "yahoo_1m" and
-                    (market == "IN" or (sig.get("quote_age_seconds") or 0) > 120)) else 0
+                    (market == "IN" or (sig.get("quote_age_seconds") if _finite(sig.get("quote_age_seconds")) else 0) > 120)) else 0
     variant = sig.get("exit_variant") or EXIT.variant
     c.execute("INSERT INTO positions(ticker,sector,qty,entry,target,stop_loss,"
               "opened,shadow,idem_key,price_source,quote_time,atr,trail_only,"
@@ -285,7 +306,7 @@ def consider_signal(sig, sector=None, prices=None, returns_map=None):
                sig["target"], sig["stop_loss"],
                datetime.datetime.now().isoformat(), 1 if shadow else 0,
                book_key, sig.get("price_source"), sig.get("quote_time"),
-               sig.get("atr"), 1 if variant == "trail_only" else 0,
+               sig.get("atr") if _finite(sig.get("atr")) and sig["atr"] > 0 else None, 1 if variant == "trail_only" else 0,
                sig["entry"], cost_amount, sig.get("adtv"), slip, now,
                sig.get("fill_source") or sig.get("price_source")
                or "signal_quote", delayed,
@@ -354,6 +375,15 @@ def close_position(market, pos_id, raw_exit_price, reason, qty_to_close=None):
     """Close (or partially close) at slipped fill; net P&L deducts
     round-trip fees/FX allocated pro-rata. Stored ADTV slippage bucket
     is reused. Returns net P&L for the closed quantity."""
+    # Fail closed: a NaN exit price previously CLOSED the position
+    # with net_pnl=NaN, poisoning realised/cash/equity forever; inf/
+    # negative/bool/string prices faked P&L. Corrupt price/qty leaves
+    # the position open and returns None.
+    if market not in MARKETS or not _finite(raw_exit_price) \
+            or raw_exit_price <= 0:
+        return None
+    if qty_to_close is not None and not _finite(qty_to_close):
+        return None
     c = _db(market)
     cols = [r[1] for r in c.execute("PRAGMA table_info(positions)")]
     sel = "qty,entry,cost_amount,ticker,shadow,idem_key"
@@ -363,8 +393,12 @@ def close_position(market, pos_id, raw_exit_price, reason, qty_to_close=None):
     if not row:
         c.close(); return None
     qty, entry, cost, ticker, shadow, idem = row[:6]
+    if not _finite(qty) or qty <= 0 or not _finite(entry) or entry <= 0:
+        c.close(); return None  # corrupt stored row: never book P&L
+    if cost is not None and not _finite(cost):
+        cost = None  # recompute from entry below
     stored_slip = row[6] if len(row) > 6 else None
-    partial_pnl = (row[7] or 0) if len(row) > 7 else 0
+    partial_pnl = row[7] if len(row) > 7 and _finite(row[7]) else 0
     slip, fee_rt = _costs(market, stored_slippage=stored_slip)
     close_qty = qty if qty_to_close is None else max(1, min(qty, int(qty_to_close)))
     exit_fill = round(raw_exit_price * (1 - slip), 4)
