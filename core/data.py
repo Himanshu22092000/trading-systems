@@ -172,6 +172,10 @@ def cik_for(ticker: str):
 
 def edgar_facts(ticker: str, max_age_h=24*7) -> dict:
     """Raw companyfacts JSON, disk-cached a week (filings are quarterly)."""
+    # "../" in a ticker escaped the cache dir on the WRITE side too.
+    if not isinstance(ticker, str) or not ticker or "/" in ticker \
+            or "\\" in ticker or ".." in ticker or "\x00" in ticker:
+        raise ValueError(f"corrupt ticker: {ticker!r}")
     path = os.path.join(CACHE, f"edgar_{ticker.replace('-','_')}.json")
     if os.path.exists(path) and time.time()-os.path.getmtime(path) < max_age_h*3600:
         return json.load(open(path))

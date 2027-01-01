@@ -60,4 +60,18 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         fp.CACHE = old_cache
 
+# Path-traversal tickers never escape the cache (read or write side),
+# and absurd windows / edge dates are unknown, never OverflowError.
+for bad_ticker in ("../../x", "a/b", "a\\b", "..", "A\x00B"):
+    assert fp.edgar_filing_dates(bad_ticker) is None
+    assert fp.entry_near_filing(bad_ticker, "2026-01-01") is None
+    try:
+        __import__("core.data", fromlist=["edgar_facts"]).edgar_facts(bad_ticker)
+        raise AssertionError(f"edgar_facts accepted {bad_ticker!r}")
+    except ValueError:
+        pass
+assert fp.entry_near_filing("TESTX", "2026-01-01", window_days=1e9) is None
+assert fp.entry_near_filing("TESTX", "9999-12-31", window_days=2) is None
+assert fp.entry_near_filing("TESTX", "2026-01-01", window_days=2) is True
+
 print("ok")

@@ -70,7 +70,10 @@ _filing_cache = {}
 def edgar_filing_dates(ticker):
     """Sorted 10-Q/10-K filing dates from disk cache only; None if
     no cache (backtest never hits network for this)."""
-    if not isinstance(ticker, str) or not ticker:
+    # "../" in a ticker escaped the cache dir (read side; data.edgar_facts
+    # is the write side). Corrupt ticker = no cache, never a path.
+    if not isinstance(ticker, str) or not ticker or "/" in ticker \
+            or "\\" in ticker or ".." in ticker or "\x00" in ticker:
         return None
     if ticker in _filing_cache:
         return _filing_cache[ticker]
@@ -117,7 +120,10 @@ def entry_near_filing(ticker, entry_date, window_days=2):
         start = datetime.date.fromisoformat(str(entry_date)[:10])
     except ValueError:
         return None
-    end = start + datetime.timedelta(days=window_days)
+    try:
+        end = start + datetime.timedelta(days=window_days)
+    except OverflowError:
+        return None  # absurd window / edge date: unknown, never crash
     for d in dates:
         try:
             filed = datetime.date.fromisoformat(str(d)[:10])
