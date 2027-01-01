@@ -2,7 +2,7 @@
 A SignalRecord is immutable once written: it stores the inputs (scores,
 levels, veto) plus provenance (git sha, config hash, data date) so any
 historical call can be replayed and audited exactly (AI-Trader lesson)."""
-import hashlib, json, subprocess, os
+import hashlib, json, math, subprocess, os
 from dataclasses import dataclass, field, asdict
 
 VERSION = "2.0.0"
@@ -57,11 +57,25 @@ class SignalRecord:
 
     def __post_init__(self):
         if not self.idempotency_key:
+            # Corrupt as_of (None/non-string) must not crash the audit
+            # record; unknown date keys as empty, never a guessed date.
+            day = self.as_of[:10] if isinstance(self.as_of, str) else ""
             self.idempotency_key = idempotency_key(
-                self.market, self.as_of[:10], self.ticker, self.version)
+                self.market, day, self.ticker, self.version)
 
     def to_json(self):
-        return json.dumps(asdict(self), sort_keys=True)
+        # Non-finite floats would emit bare NaN/Infinity tokens (invalid
+        # JSON, unparseable by strict readers) into the audit record.
+        # Unknown values serialise as null instead.
+        def clean(v):
+            if isinstance(v, float) and not math.isfinite(v):
+                return None
+            if isinstance(v, dict):
+                return {k: clean(x) for k, x in v.items()}
+            if isinstance(v, (list, tuple)):
+                return [clean(x) for x in v]
+            return v
+        return json.dumps(clean(asdict(self)), sort_keys=True, allow_nan=False)
 
 def snapshot_to_signal(snap: Snapshot, proposed="BUY") -> SignalRecord:
     from .engine import Scores, Candidate, signal
