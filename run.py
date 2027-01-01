@@ -16,6 +16,9 @@ Subcommands:
     python run.py paper IN|US      paper portfolio + shadow-veto report
     python run.py autotrade IN|US  autonomous paper cycle: scan, buy/sell/exit, report
     python run.py paper-report [YYYY-MM-DD]  yesterday paper P&L report (digest)
+    python run.py mirror-status   Alpaca/TradingView/FrontPage/INDmoney mirror status
+    python run.py mirror-sync [--execute]  Alpaca PAPER mirror (dry-run default)
+    python run.py mirror-confirm PLATFORM SYMBOL REF  confirm manual/browser order read-back
     python run.py quote TICKER...  near-real-time quote + timestamp + age
     python run.py swarm IN|US [--core] [--top N]
                          agent-swarm consensus + dissent for top names
@@ -451,6 +454,15 @@ def main(argv):
     elif cmd == "paper-report":
         from core.autotrader import daily_report
         print(daily_report(rest[0] if rest else None)[1])
+    elif cmd == "mirror-status":
+        from core.mirrors import mirror_status
+        print(json.dumps(mirror_status(), indent=1, default=str))
+    elif cmd == "mirror-sync":
+        from core.mirrors import sync_alpaca
+        print(json.dumps(sync_alpaca(execute="--execute" in rest), indent=1, default=str))
+    elif cmd == "mirror-confirm":
+        from core.mirrors import confirm_manual
+        print("confirmed rows:", confirm_manual(rest[0], rest[1], rest[2]))
     elif cmd == "calendar":
         from core.calendar import market_status
         print(json.dumps(market_status(market), indent=1))

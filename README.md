@@ -4,7 +4,7 @@ Two independent signal systems (NSE/BSE + NYSE/NASDAQ), foundation:
 TauricResearch/TradingAgents multi-agent design, expanded with methods
 from 9 more repos (see `docs/REFERENCES.md` for the full take/reject map).
 Architecture guidance: Gemini Neon+High (25 Dec 2026), implemented and
-verified by Rocket. **Signals + paper trading only. No broker orders,
+verified by Rocket. **Signals + paper trading only. No real-money broker orders; Alpaca mirror is paper-endpoint only,
 no API keys, free data only. Educational, not financial advice.**
 
 ## Quick start
@@ -17,6 +17,8 @@ python3 -m venv .venv && .venv/bin/pip install pandas numpy yfinance
 .venv/bin/python run.py paper IN      # paper book + shadow-veto audit
 .venv/bin/python run.py autotrade IN  # autonomous paper cycle + report
 .venv/bin/python run.py paper-report  # yesterday paper P&L (digest)
+.venv/bin/python run.py mirror-status # Alpaca/TradingView/FrontPage/INDmoney mirrors
+.venv/bin/python run.py mirror-sync   # Alpaca PAPER mirror dry-run (docs/PAPER_MIRRORS.md)
 .venv/bin/python run.py calendar US   # trading-day / holiday check
 .venv/bin/python run.py quote RELIANCE.NS NVDA   # near-real-time quote + age
 .venv/bin/python run.py swarm IN      # agent-swarm consensus + dissent (read-only)

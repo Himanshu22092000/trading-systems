@@ -28,3 +28,11 @@ Grade daily (win%, realised, veto shadow, rejection reasons).
 No parameter/strategy change until >=20 closed/market AND repeated
 evidence across windows; walk-forward only; Phase 4 gate must pass
 vs buy-hold risk-adjusted net costs before any profitable claim.
+
+## Visible mirrors (docs/PAPER_MIRRORS.md)
+US: Alpaca Paper API reconcile (paper endpoint only, fail-closed live,
+dry-run unless secure keys + ALPACA_PAPER_MIRROR_ENABLED=1) and
+TradingView browser paper (hjadoun9 session, US only). India: FrontPage
++ INDmoney Practice manual-confirmation tasks. Digest reports mirror
+status/pending separately; never claim a mirror filled without read-back.
+Credentials via saved browser session / Secure Vault only, never chat/files.

@@ -56,6 +56,11 @@ def daily_report(day=None, write=True):
                   f"Open ({len(m['open_positions'])}): {[(p['ticker'],p['qty'],p['entry'],p['stop_loss'],p['target']) for p in m['open_positions']]}",
                   f"Closed total {m['closed_total']} win% {m['win_rate_pct']} realised total {m['realised_total']} | risk>3%: {m['risk_breaches_over_3pct'] or 'none'}",
                   f"Grade: {m['grade']}", ""]
+    try:
+        from core.mirrors import status_lines
+        lines += status_lines() + [""]
+    except Exception as e:
+        lines += [f"Mirrors: status unavailable ({e})", ""]
     lines.append(rep["phase4_gate"])
     md = "\n".join(lines)
     if write:
@@ -72,4 +77,15 @@ def cycle(market):
     import run as _run  # repo root on sys.path via run.py invocation
     _run.cmd_scan(market)
     _run.cmd_paper(market)
+    # Visible mirrors: US -> Alpaca paper sync (dry-run unless secure keys +
+    # ALPACA_PAPER_MIRROR_ENABLED=1); IN/US -> manual confirmation tasks for
+    # FrontPage/INDmoney/TradingView, never auto-claimed filled.
+    try:
+        from core.mirrors import sync_alpaca, refresh_manual_tasks
+        refresh_manual_tasks()
+        if market == "US":
+            print("alpaca paper mirror:", sync_alpaca(
+                execute=os.environ.get("ALPACA_PAPER_MIRROR_ENABLED") == "1"))
+    except Exception as e:
+        print("mirror warning (paper engine unaffected):", e)
     return daily_report()
