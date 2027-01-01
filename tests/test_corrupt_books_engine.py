@@ -37,4 +37,33 @@ for bad_conf in [float("nan"), float("inf"), "high", None]:
     assert r["book_b"]["confidence"] is None, r
     assert r["book_b"]["debate_modifier"] == 0.0, r
 
+# NaN risk_reward passed the 1.8 floor -> fake Book A BUY; string
+# scores/RR and corrupt candidate/red_flags crashed the scan.
+from types import SimpleNamespace
+for rr in [float("nan"), float("inf"), "2", None, True]:
+    # Duck-typed candidate: real Candidate.risk_reward never returns
+    # NaN, but book_a must not BUY if a caller supplies one that does.
+    c = SimpleNamespace(entry=100, target=120, stop_loss=90, adtv=1e9,
+                        red_flags=[], market="IN", risk_reward=rr,
+                        earnings_within_48h=False,
+                        circuit_last_session=False, extended=False)
+    a = book_a(80, 80, c)
+    assert a["action"] == "HOLD" and "invalid_risk_reward" in a["veto_reasons"], a
+for bad_scores in [("80", 80), (True, True), (None, 80)]:
+    a = book_a(bad_scores[0], bad_scores[1], GOOD)
+    assert a["action"] == "HOLD" and "invalid_scores" in a["veto_reasons"], a
+    assert a["f_score"] is None and a["confidence"] == 0, a
+for bad_cand in [None, object()]:
+    a = book_a(80, 80, bad_cand)
+    assert a["action"] == "HOLD" and "invalid_market_data" in a["veto_reasons"], a
+c = Candidate("X", "IN", 100, 120, 90, 1e9, red_flags=5)
+a = book_a(80, 80, c)
+assert a["action"] == "HOLD" and "red_flags:invalid_red_flags" in a["veto_reasons"], a
+r = split_books(80, 80, GOOD, "HOLD", True, "news_veto")
+assert r["book_b"]["veto_reasons"] == ["news_veto"], r
+assert r["overlay_reasons"] == ["news_veto"], r
+assert r["book_b"]["confidence"] is None and r["overlay_delta_confidence"] is None, r
+r = split_books(80, 80, GOOD, "HOLD", 50, 5)
+assert r["book_b"]["veto_reasons"] == [] and r["overlay_reasons"] == [], r
+
 print("test_corrupt_books_engine OK")
