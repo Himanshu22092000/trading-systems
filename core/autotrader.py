@@ -8,36 +8,66 @@ source of truth; never fake INDmoney practice trades.
 Self-improvement: grade only. No parameter change until >=20 closed
 per market AND repeated evidence (anti-overfit / Phase 4 gate).
 """
-import datetime, json, os, sqlite3
+import datetime, json, math, os, sqlite3
 from config import MARKETS, RISK
 DATA = os.path.join(os.path.dirname(__file__), "..", "data")
 MAX_TRADE_RISK_PCT = 3.0  # user cap; engine sizes at RISK.risk_per_trade_pct (1%)
 
+def _finite(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+def _valid_day(day):
+    if day is None:
+        return (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+    # Strict ISO calendar date only: rejects path traversal ("../../x"),
+    # non-strings and impossible dates before day reaches a filename/query.
+    if not isinstance(day, str) or len(day) != 10:
+        raise ValueError(f"invalid day: {day!r}")
+    return datetime.date.fromisoformat(day).isoformat()
+
 def _rows(market, q, args=()):
-    c = sqlite3.connect(os.path.join(DATA, f"paper_{market.lower()}.db"))
+    path = os.path.join(DATA, f"paper_{market.lower()}.db")
+    if not os.path.exists(path):
+        return []
+    c = sqlite3.connect(path)
     c.row_factory = sqlite3.Row
     try: return [dict(r) for r in c.execute(q, args)]
+    except sqlite3.Error:
+        return []  # corrupt/missing table: report abstains, never crashes
     finally: c.close()
 
 def market_report(market, day=None):
-    day = day or (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
+    if market not in ("IN", "US"):
+        raise ValueError(market)
+    day = _valid_day(day)
     cap = MARKETS[market].virtual_capital
     opened = _rows(market, "SELECT ticker,qty,entry,stop_loss,target,opened,reason FROM positions WHERE shadow=0 AND date(opened)=?", (day,))
     closed = _rows(market, "SELECT ticker,qty,entry,exit,net_pnl,reason,closed FROM positions WHERE shadow=0 AND status='closed' AND date(closed)=?", (day,))
     open_pos = _rows(market, "SELECT ticker,qty,entry,stop_loss,target,opened FROM positions WHERE shadow=0 AND status='open'")
     all_closed = _rows(market, "SELECT net_pnl,reason FROM positions WHERE shadow=0 AND status='closed'")
     eq = _rows(market, "SELECT ts,equity,cash FROM equity ORDER BY ts DESC LIMIT 2")
-    wins = [r for r in all_closed if (r["net_pnl"] or 0) > 0]
-    risk_breaches = [p["ticker"] for p in open_pos
-                     if p["qty"] * max(0, p["entry"] - (p["stop_loss"] or p["entry"])) > cap * MAX_TRADE_RISK_PCT / 100]
+    # Corrupt DB values (text/NaN/inf/bool in REAL columns) never crash the
+    # report, never count as a win/P&L, and unknown open risk fails closed
+    # as a breach flag rather than silently passing the 3% cap check.
+    valid_closed = [r for r in all_closed if _finite(r.get("net_pnl"))]
+    wins = [r for r in valid_closed if r["net_pnl"] > 0]
+    def _risk_breach(p):
+        qty, entry, stop = p.get("qty"), p.get("entry"), p.get("stop_loss")
+        if not (_finite(qty) and _finite(entry)) or (stop is not None and not _finite(stop)):
+            return True
+        return qty * max(0, entry - (stop if stop is not None else entry)) > cap * MAX_TRADE_RISK_PCT / 100
+    risk_breaches = [p.get("ticker") for p in open_pos if _risk_breach(p)]
+    equity = eq[0].get("equity") if eq else None
+    if not _finite(equity):
+        equity = cap
     return {"market": market, "day": day, "currency": MARKETS[market].currency,
-            "capital": cap, "equity": eq[0]["equity"] if eq else cap,
-            "pnl_pct": round((eq[0]["equity"] / cap - 1) * 100, 2) if eq else 0,
+            "capital": cap, "equity": equity,
+            "pnl_pct": round((equity / cap - 1) * 100, 2),
             "opened_yesterday": opened, "closed_yesterday": closed,
-            "realised_yesterday": round(sum(r["net_pnl"] or 0 for r in closed), 2),
+            "realised_yesterday": round(sum(r["net_pnl"] for r in closed if _finite(r.get("net_pnl"))), 2),
             "open_positions": open_pos, "closed_total": len(all_closed),
-            "win_rate_pct": round(len(wins) / len(all_closed) * 100, 1) if all_closed else None,
-            "realised_total": round(sum(r["net_pnl"] or 0 for r in all_closed), 2),
+            "win_rate_pct": round(len(wins) / len(valid_closed) * 100, 1) if valid_closed else None,
+            "realised_total": round(sum(r["net_pnl"] for r in valid_closed), 2),
             "risk_breaches_over_3pct": risk_breaches,
             "grade": ("insufficient sample: no parameter change" if len(all_closed) < 20
                       else "review vs buy-hold net costs; change only on repeated evidence")}
@@ -63,7 +93,7 @@ def daily_report(day=None, write=True):
         lines += [f"Mirrors: status unavailable ({e})", ""]
     lines.append(rep["phase4_gate"])
     md = "\n".join(lines)
-    if write:
+    if write is True:
         d = os.path.join(DATA, "reports"); os.makedirs(d, exist_ok=True)
         base = os.path.join(d, f"paper-{rep['markets'][0]['day']}")
         open(base + ".md", "w").write(md)
