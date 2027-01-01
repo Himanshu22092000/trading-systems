@@ -15,6 +15,8 @@ python3 -m venv .venv && .venv/bin/pip install pandas numpy yfinance
 .venv/bin/python run.py backtest US   # portfolio backtest + metrics
 .venv/bin/python run.py backtest IN --walk-forward
 .venv/bin/python run.py paper IN      # paper book + shadow-veto audit
+.venv/bin/python run.py autotrade IN  # autonomous paper cycle + report
+.venv/bin/python run.py paper-report  # yesterday paper P&L (digest)
 .venv/bin/python run.py calendar US   # trading-day / holiday check
 .venv/bin/python run.py quote RELIANCE.NS NVDA   # near-real-time quote + age
 .venv/bin/python run.py swarm IN      # agent-swarm consensus + dissent (read-only)

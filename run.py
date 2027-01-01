@@ -14,6 +14,8 @@ Subcommands:
                          statistical tearsheet: DSR, bootstrap CI, 1x/2x cost
                          sensitivity, random-entry Monte Carlo, calibration
     python run.py paper IN|US      paper portfolio + shadow-veto report
+    python run.py autotrade IN|US  autonomous paper cycle: scan, buy/sell/exit, report
+    python run.py paper-report [YYYY-MM-DD]  yesterday paper P&L report (digest)
     python run.py quote TICKER...  near-real-time quote + timestamp + age
     python run.py swarm IN|US [--core] [--top N]
                          agent-swarm consensus + dissent for top names
@@ -443,6 +445,12 @@ def main(argv):
                   top=int(rest[rest.index("--top") + 1]) if "--top" in rest else 20)
     elif cmd == "paper":
         cmd_paper(market)
+    elif cmd == "autotrade":
+        from core.autotrader import cycle
+        print(cycle(market)[1])
+    elif cmd == "paper-report":
+        from core.autotrader import daily_report
+        print(daily_report(rest[0] if rest else None)[1])
     elif cmd == "calendar":
         from core.calendar import market_status
         print(json.dumps(market_status(market), indent=1))
