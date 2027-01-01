@@ -37,6 +37,13 @@ def test_corrupt_inputs_fail_closed():
     for kw in ({"paths": 0}, {"paths": -10}, {"hold_days": 0},
                {"hold_days": -1}, {"paths": NAN}, {"hold_days": INF}):
         assert "error" in odds(df, 100, 95, 115, **kw), kw
+    # Corrupt seed crashed default_rng; bool entry/hold read as 1/1 day;
+    # fractional hold_days silently truncated.
+    for kw in ({"seed": "x"}, {"seed": -1}, {"seed": 1.5},
+               {"seed": True}, {"hold_days": True}, {"paths": True},
+               {"hold_days": 2.9}, {"paths": 10.5}):
+        assert "error" in odds(df, 100, 95, 115, **kw), kw
+    assert "error" in odds(df, True, 0.5, 2)
     assert "error" in odds(None, 100, 95, 115)
     assert "error" in odds(pd.DataFrame({"Close": [100.0] * 30}),
                            100, 95, 115)

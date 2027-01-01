@@ -50,6 +50,14 @@ def composite_score(return_pct, max_dd_pct, sharpe, goal=None):
     target = _finite(g.get("target_return_pct"))
     max_dd = _finite(g.get("max_drawdown_pct"))
     min_shp = _finite(g.get("min_sharpe"))
+    # Non-positive goal thresholds are corrupt, not trivially met:
+    # target=-5 / min_sharpe=-1 reported verdict=success at 0/0/0.
+    if target is not None and target <= 0:
+        target = None
+    if max_dd is not None and max_dd <= 0:
+        max_dd = None
+    if min_shp is not None and min_shp <= 0:
+        min_shp = None
     r = _clamp(ret / target) if ret is not None and target and target > 0 else 0.0
     d = _clamp(1 - 2 * dd / max_dd) if dd is not None and max_dd and max_dd > 0 else 0.0
     s = _clamp(shp / min_shp) if shp is not None and min_shp and min_shp > 0 else 0.0

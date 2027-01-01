@@ -44,6 +44,17 @@ r = composite_score(10, -5, 1, goal=goal)
 assert r["verdict"] != "success" and r["components"]["drawdown"] == 0.0, r
 assert composite_score(True, 5, 1, goal=goal)["verdict"] != "success"
 assert load_goal("/nonexistent/goal.yaml") == {}
+# Non-positive goal thresholds are corrupt, not trivially met:
+# target=-5/min_sharpe=-1 used to report success at 0/0/0.
+for bad_goal in ({"target_return_pct": -5, "max_drawdown_pct": 10,
+                  "min_sharpe": -1},
+                 {"target_return_pct": 0, "max_drawdown_pct": 10,
+                  "min_sharpe": 1},
+                 {"target_return_pct": 10, "max_drawdown_pct": 0,
+                  "min_sharpe": 1},
+                 {"target_return_pct": 10, "max_drawdown_pct": 10,
+                  "min_sharpe": 0}):
+    assert composite_score(10, 5, 1, goal=bad_goal)["verdict"] != "success", bad_goal
 assert deterministic_hypothesis(None, None) is None
 assert deterministic_hypothesis({"closed": 100}, {}) is None
 
@@ -51,4 +62,5 @@ assert deterministic_hypothesis({"closed": 100}, {}) is None
 assert setup_tags(None) == []
 assert setup_tags(pd.DataFrame({"Open": [1] * 70})) == []
 assert setup_tags(pd.DataFrame({"Close": ["a"] * 70})) == []
+assert setup_tags(pd.DataFrame({"Close": [True] * 70})) == []  # bool faked breakout
 print("ok")

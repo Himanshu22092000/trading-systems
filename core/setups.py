@@ -14,7 +14,8 @@ def setup_tags(df: pd.DataFrame) -> list:
             or "Close" not in df.columns:
         return []
     c = df.Close
-    if not pd.api.types.is_numeric_dtype(c):
+    if pd.api.types.is_bool_dtype(c) \
+            or not pd.api.types.is_numeric_dtype(c):  # bool closes faked breakout
         return []
     # Corrupt bars fail closed: an inf close otherwise tags a fake
     # breakout, and NaN/zero bars silently poison EMA/RSI while
