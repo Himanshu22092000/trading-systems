@@ -417,35 +417,62 @@ def main(argv):
     if argv[0].upper() in ("IN", "US"):  # original digest invocation
         cmd_scan(argv[0].upper()); return 0
     cmd, rest = argv[0], argv[1:]
+    def _opt(name, default, cast):
+        """Option value, default if absent, None if present but
+        missing/non-numeric (caller fails closed with usage)."""
+        if name not in rest:
+            return default
+        try:
+            return cast(rest[rest.index(name) + 1])
+        except (IndexError, TypeError, ValueError):
+            return None
     if cmd == "odds":
-        def _f(name):
-            return float(rest[rest.index(name) + 1]) if name in rest else None
-        cmd_odds(rest[0], _f("--entry"), _f("--stop"), _f("--target"))
+        entry, stop, target = (_opt("--entry", None, float),
+                               _opt("--stop", None, float),
+                               _opt("--target", None, float))
+        # _opt returns None both for absent and corrupt; a present-but-
+        # corrupt flag must not silently fall back to the scan plan.
+        if not rest or any(f in rest and v is None for f, v in
+                           (("--entry", entry), ("--stop", stop),
+                            ("--target", target))):
+            print(__doc__); return 1
+        cmd_odds(rest[0], entry, stop, target)
         return 0
     if cmd == "quote":
         if not rest:
             print(__doc__); return 1
         cmd_quote(rest); return 0
     market = rest[0].upper() if rest else "IN"
+    # Fail closed on an unknown market: scan/autotrade used to scan the
+    # US universe under the bogus label (recording signals for it) and
+    # paper created a stray paper_<market>.db before crashing.
+    if cmd in ("scan", "backtest", "evaluate", "swarm", "paper",
+               "autotrade", "calendar") and market not in ("IN", "US"):
+        print(f"unknown market {market!r}: expected IN or US")
+        print(__doc__); return 1
     if cmd == "scan":
+        top = _opt("--top", 40, int)
+        if top is None:
+            print(__doc__); return 1
         cmd_scan(market, full="--core" not in rest,
-                 as_json="--json" in rest,
-                 top=int(rest[rest.index("--top") + 1]) if "--top" in rest else 40)
+                 as_json="--json" in rest, top=top)
     elif cmd == "backtest":
-        def _opt(name, default, cast):
-            return cast(rest[rest.index(name) + 1]) if name in rest else default
+        years, cost_mult = _opt("--years", 2, int), _opt("--cost-mult", 1.0, float)
+        if years is None or cost_mult is None:
+            print(__doc__); return 1
         cmd_backtest(market, full="--full" in rest, legacy="--legacy" in rest,
                      walk="--walk-forward" in rest,
-                     years=_opt("--years", 2, int),
-                     cost_mult=_opt("--cost-mult", 1.0, float))
+                     years=years, cost_mult=cost_mult)
     elif cmd == "evaluate":
-        def _opt(name, default, cast):
-            return cast(rest[rest.index(name) + 1]) if name in rest else default
-        cmd_evaluate(market, full="--full" in rest,
-                     years=_opt("--years", 2, int))
+        years = _opt("--years", 2, int)
+        if years is None:
+            print(__doc__); return 1
+        cmd_evaluate(market, full="--full" in rest, years=years)
     elif cmd == "swarm":
-        cmd_swarm(market, full="--core" not in rest,
-                  top=int(rest[rest.index("--top") + 1]) if "--top" in rest else 20)
+        top = _opt("--top", 20, int)
+        if top is None:
+            print(__doc__); return 1
+        cmd_swarm(market, full="--core" not in rest, top=top)
     elif cmd == "paper":
         cmd_paper(market)
     elif cmd == "autotrade":
@@ -461,6 +488,8 @@ def main(argv):
         from core.mirrors import sync_alpaca
         print(json.dumps(sync_alpaca(execute="--execute" in rest), indent=1, default=str))
     elif cmd == "mirror-confirm":
+        if len(rest) < 3:
+            print(__doc__); return 1
         from core.mirrors import confirm_manual
         print("confirmed rows:", confirm_manual(rest[0], rest[1], rest[2]))
     elif cmd == "calendar":
