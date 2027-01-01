@@ -34,4 +34,9 @@ for df, market, today in (
     out = freshness(df, market, today=today)
     assert out["fresh"] is False and out["stale_feeds"] == 1, out
 
+# Future-dated last bar: corrupt feed/clock, never fresh.
+out = freshness(frame(pd.Timestamp("2027-01-05")), "IN", today=THU)
+assert out["fresh"] is False and out["stale_feeds"] == 1, out
+assert out["last_bar"] == "2027-01-05", out
+
 print("ok")

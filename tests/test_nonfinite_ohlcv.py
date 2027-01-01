@@ -42,7 +42,16 @@ def test_corrupt_bars_fail_closed():
     assert any(p.startswith("missing_columns")
                for p in validate_ohlcv(_good().drop(columns=["Close"])))
 
+def test_corrupt_args_fail_closed():
+    # NaN min_bars: warmup comparison False, so it never bound;
+    # non-DataFrame crashed on .columns.
+    for bad in (NAN, INF, -1, 2.5, True, "200", None):
+        assert validate_ohlcv(_good(), min_bars=bad) == ["invalid_min_bars"], bad
+    assert validate_ohlcv([1, 2, 3]) == ["invalid_frame"]
+    assert validate_ohlcv(_good(), min_bars=0) == []
+
 if __name__ == "__main__":
     test_normal_bars_unchanged()
     test_corrupt_bars_fail_closed()
+    test_corrupt_args_fail_closed()
     print("ok")

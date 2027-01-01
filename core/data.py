@@ -449,6 +449,14 @@ def validate_ohlcv(df, min_bars=200):
     all-inf Close series made pct_change NaN so no check bound."""
     import numpy as np
     problems = []
+    # Corrupt min_bars (NaN comparisons are False, so warmup never
+    # bound) or a non-DataFrame (crashed on .columns) fail closed.
+    if isinstance(min_bars, bool) or _finite_num(min_bars) is None \
+            or float(min_bars) < 0 or float(min_bars) != int(float(min_bars)):
+        return ["invalid_min_bars"]
+    min_bars = int(float(min_bars))
+    if df is not None and not isinstance(df, pd.DataFrame):
+        return ["invalid_frame"]
     if df is None or len(df) < min_bars:
         problems.append(f"warmup_bars:{0 if df is None else len(df)}<{min_bars}")
     if df is not None and len(df):
@@ -505,7 +513,10 @@ def freshness(df, market, today=None):
     # backwards search looped to date overflow (is_trading_day is
     # False for every day of an unknown market), and a string index
     # or datetime `today` crashed the scan.
-    if last is None or today is None \
+    # A future-dated last bar is corrupt feed/clock, not fresh: it
+    # previously passed with stale_feeds=0 (same class as the
+    # future-quote fix in core/live.py).
+    if last is None or today is None or last > today \
             or _normalise_market(market) not in HOLIDAYS:
         return {"fresh": False, "stale_feeds": 1,
                 "last_bar": str(last) if last else None}
