@@ -9,15 +9,29 @@ import math, random
 import pandas as pd
 
 def _finite_number(x):
-    return isinstance(x, (int, float)) and math.isfinite(x)
+    # bool is an int subclass: True must not read as a real 1.0 metric.
+    return isinstance(x, (int, float)) and not isinstance(x, bool) \
+        and math.isfinite(x)
+
+def _positive_int(x):
+    return isinstance(x, int) and not isinstance(x, bool) and x > 0
+
+def _nonnegative_int(x):
+    return isinstance(x, int) and not isinstance(x, bool) and x >= 0
 
 def rank_ic_series(factor_by_date: dict, forward_by_date: dict) -> dict:
     """factor_by_date/forward_by_date: {date: {ticker: value}}"""
+    if not isinstance(factor_by_date, dict) \
+            or not isinstance(forward_by_date, dict):
+        return {"periods": 0, "rank_ic": None, "icir": None}
     ics = []
-    for date in sorted(factor_by_date):
-        f, r = factor_by_date[date], forward_by_date.get(date, {})
-        df = pd.DataFrame({"f": f, "r": r}).dropna()
-        df = df[df["f"].apply(math.isfinite) & df["r"].apply(math.isfinite)]
+    for date, f in factor_by_date.items():
+        r = forward_by_date.get(date, {})
+        if not isinstance(f, dict) or not isinstance(r, dict):
+            continue
+        pairs = {t: (f[t], r[t]) for t in f.keys() & r.keys()
+                 if _finite_number(f[t]) and _finite_number(r[t])}
+        df = pd.DataFrame.from_dict(pairs, orient="index", columns=["f", "r"])
         if len(df) >= 8:
             ic = float(df["f"].rank().corr(df["r"].rank()))
             # Constant factor/return series -> corr is NaN; one such period
@@ -35,11 +49,16 @@ def rank_ic_series(factor_by_date: dict, forward_by_date: dict) -> dict:
 
 def quantile_returns(factor_values: dict, forward_returns: dict, q=5) -> dict:
     """Mean forward return per factor quantile + top-minus-bottom spread."""
-    df = pd.DataFrame({"f": factor_values, "r": forward_returns})
-    df = df.apply(pd.to_numeric, errors="coerce").dropna()
+    if not _positive_int(q) or not isinstance(factor_values, dict) \
+            or not isinstance(forward_returns, dict):
+        return {"quantiles": None}
     # inf survived dropna: an inf forward return gave spread=inf and
     # monotonic=True. Corrupt pairs are excluded, as in rank_ic_series.
-    df = df[df["f"].apply(math.isfinite) & df["r"].apply(math.isfinite)]
+    pairs = {t: (factor_values[t], forward_returns[t])
+             for t in factor_values.keys() & forward_returns.keys()
+             if _finite_number(factor_values[t])
+             and _finite_number(forward_returns[t])}
+    df = pd.DataFrame.from_dict(pairs, orient="index", columns=["f", "r"])
     if len(df) < q * 3:
         return {"quantiles": None}
     df["bucket"] = pd.qcut(df["f"].rank(method="first"), q, labels=False)
@@ -51,6 +70,10 @@ def quantile_returns(factor_values: dict, forward_returns: dict, q=5) -> dict:
 def purged_walk_forward(n_bars, train=504, embargo=20, test=126):
     """(train_end, test_start, test_end): embargo gap prevents label
     leakage from overlapping forward-return windows (Jansen)."""
+    # test=0 would loop forever; corrupt sizes abstain (no splits).
+    if not _positive_int(n_bars) or not _positive_int(train) \
+            or not _nonnegative_int(embargo) or not _positive_int(test):
+        return []
     splits, start = [], train
     while start + embargo + 20 <= n_bars:
         splits.append((start, start + embargo,
@@ -63,12 +86,12 @@ def deflated_sharpe(sharpe, n_trials, n_obs, skew=0.0, kurtosis=3.0, sr_std=None
     after adjusting for multiple testing, sample length, and non-normality.
     Pass per-period (e.g. daily) Sharpe. When sr_std (std of trial Sharpes)
     is omitted, uses the i.i.d. null std = 1/sqrt(n_obs - 1)."""
-    if n_obs < 30 or n_trials < 1:
+    if not _positive_int(n_obs) or not _positive_int(n_trials) \
+            or n_obs < 30:
         return None
-    if not all(math.isfinite(x) for x in
-               (sharpe, skew, kurtosis) if x is not None):
+    if not all(_finite_number(x) for x in (sharpe, skew, kurtosis)):
         return None
-    if sr_std is not None and not (math.isfinite(sr_std) and sr_std > 0):
+    if sr_std is not None and not (_finite_number(sr_std) and sr_std > 0):
         return None
     from math import erf, sqrt, log
     # expected max Sharpe under null across trials
@@ -106,8 +129,10 @@ def deflated_sharpe(sharpe, n_trials, n_obs, skew=0.0, kurtosis=3.0, sr_std=None
 
 def bootstrap_ci(returns_pct, n=2000, seed=42):
     """Bootstrap 95% CI for mean trade return. Deterministic seed."""
-    if len(returns_pct) < 5 or not all(
-            math.isfinite(x) for x in returns_pct):
+    if not isinstance(returns_pct, (list, tuple)) \
+            or len(returns_pct) < 5 or not _positive_int(n) \
+            or not isinstance(seed, int) or isinstance(seed, bool) \
+            or not all(_finite_number(x) for x in returns_pct):
         return None  # corrupt return must not yield a NaN CI
     rng = random.Random(seed)
     means = sorted(sum(rng.choices(returns_pct, k=len(returns_pct))) /
@@ -123,8 +148,11 @@ def cost_sensitivity(trades, base_cost_pct, multipliers=(1, 2)):
     # Corrupt records are excluded (as in trade_metrics): a NaN
     # return_pct poisoned the total to NaN while still counting in the
     # win-rate denominator; inf base cost gave total -inf at 2x.
+    if not isinstance(trades, (list, tuple)) \
+            or not isinstance(multipliers, (list, tuple)):
+        return {}
     rets = [t["return_pct"] for t in trades
-            if _finite_number(t.get("return_pct"))]
+            if isinstance(t, dict) and _finite_number(t.get("return_pct"))]
     out = {}
     for m in multipliers:
         if not (_finite_number(m) and _finite_number(base_cost_pct)):
@@ -139,13 +167,23 @@ def cost_sensitivity(trades, base_cost_pct, multipliers=(1, 2)):
 def random_entry_monte_carlo(df, n_trades, hold_days=20, runs=500, seed=42):
     """Null distribution: random entries, same hold. Strategy must beat
     the 95th percentile of luck before claiming edge."""
-    closes = df.Close.values
-    if len(closes) < hold_days + 210 or n_trades == 0:
+    if not _positive_int(n_trades) or not _positive_int(hold_days) \
+            or not _positive_int(runs) \
+            or not isinstance(seed, int) or isinstance(seed, bool):
+        return None  # negative counts faked a 0.0 luck benchmark
+    try:
+        closes = df.Close.values
+    except AttributeError:
+        return None
+    if len(closes) < hold_days + 210:
         return None
     # A NaN close poisoned p95 to NaN and a zero close gave p95=inf:
     # the luck benchmark must fail closed (None), like bootstrap_ci.
     try:
-        if any(not math.isfinite(float(c)) or float(c) <= 0 for c in closes):
+        if any(isinstance(c, (bool, str, bytes))
+               or type(c).__name__ == "bool_"
+               or not math.isfinite(float(c)) or float(c) <= 0
+               for c in closes):
             return None
     except (TypeError, ValueError):
         return None
@@ -165,11 +203,14 @@ def calibration(signals_with_outcomes: list) -> dict:
     """Confidence buckets vs realised win rate (postmortem calibration).
     Input: [{confidence, return_pct}]. Well-calibrated = win rate rises
     with confidence; if 80+ bucket loses like 50s, confidence is theatre."""
+    if not isinstance(signals_with_outcomes, (list, tuple)):
+        return {}
     buckets = {}
     for lo in (50, 60, 70, 80):
         # NaN return_pct counted in n/win-rate but poisoned avg to NaN.
         rows = [s for s in signals_with_outcomes
-                if _finite_number(s.get("confidence"))
+                if isinstance(s, dict)
+                and _finite_number(s.get("confidence"))
                 and _finite_number(s.get("return_pct"))
                 and lo <= s["confidence"] < lo + 10]
         if rows:
