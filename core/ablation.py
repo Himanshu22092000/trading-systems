@@ -52,16 +52,36 @@ def _tech_score_at(p, i):
     return 0.6 * technical_score(t) + 0.4 * factor_score(fac)
 
 
+def _pos_int(v, lo):
+    return isinstance(v, (int, np.integer)) and not isinstance(
+        v, (bool, np.bool_)) and int(v) >= lo
+
+
 def collect(frames: dict, market: str, fund_tickers=None,
             warmup=260, horizon=20) -> pd.DataFrame:
     """Long panel: one row per ticker x non-overlapping period."""
+    # Corrupt args must abstain, not fabricate evidence: horizon=True
+    # made overlapping 1-bar periods (fwd is still 20d), warmup<0
+    # bypassed indicator history, unknown market crashed.
+    if not isinstance(frames, dict) or market not in MARKETS \
+            or not _pos_int(warmup, 0) or not _pos_int(horizon, 1):
+        return pd.DataFrame()
+    warmup, horizon = int(warmup), int(horizon)
     cfg = MARKETS[market]
-    fund_tickers = set(fund_tickers or [])
+    fund_tickers = {t for t in fund_tickers if isinstance(t, str)} \
+        if isinstance(fund_tickers, (list, tuple, set, frozenset)) else set()
     rows = []
     for tk, df in frames.items():
-        if df is None or isinstance(df, Exception) or len(df) < warmup + horizon + 1:
+        if not isinstance(df, pd.DataFrame) \
+                or len(df) < warmup + horizon + 1 \
+                or not {"Close", "Volume"} <= set(df.columns) \
+                or any(pd.api.types.is_bool_dtype(df[c])
+                       for c in ("Close", "Volume")):
             continue
-        p = _series(df)
+        try:
+            p = _series(df)
+        except Exception:
+            continue  # corrupt frame: skip ticker, never crash panel
         for i in range(warmup, len(df) - horizon, horizon):
             price, adtv = float(p["price"].iloc[i]), float(p["adtv"].iloc[i])
             fwd = float(p["fwd20"].iloc[i])
@@ -94,14 +114,45 @@ def collect(frames: dict, market: str, fund_tickers=None,
     return pd.DataFrame(rows)
 
 
+def _clean_numeric(panel, col):
+    """Float series with bool/corrupt entries as NaN: True read as a
+    +100% forward return (or signal 1.0) faked RankIC evidence."""
+    s = panel[col]
+    if pd.api.types.is_bool_dtype(s):
+        return pd.Series(np.nan, index=s.index, dtype=float)
+    if s.dtype == object:
+        s = s.map(lambda v: np.nan if isinstance(v, (bool, np.bool_))
+                  else v)
+    return pd.to_numeric(s, errors="coerce")
+
+
+def _valid_panel(panel, cols):
+    """Panel copy with only valid (non-bool, int-valued) periods and
+    cleaned numeric cols, or None if structurally corrupt."""
+    if not isinstance(panel, pd.DataFrame) or panel.empty \
+            or "period" not in panel.columns \
+            or not set(cols) <= set(panel.columns):
+        return None
+    per = _clean_numeric(panel, "period")
+    ok = np.isfinite(per) & (per == np.floor(per)) & (per >= 0)
+    out = panel[ok.to_numpy()].copy()
+    out["period"] = per[ok].astype(int).to_numpy()
+    for c in cols:
+        out[c] = _clean_numeric(out, c).to_numpy()
+    return out
+
+
 def _finite_rows(panel, cols):
     """Rows finite in every col: dropna keeps inf, which ranks top and
     poisons means/PF (corrupt panel must not fake IC evidence)."""
     mask = np.ones(len(panel), dtype=bool)
     for c in cols:
-        mask &= np.isfinite(pd.to_numeric(panel[c], errors="coerce")
+        mask &= np.isfinite(_clean_numeric(panel, c)
                              .to_numpy(dtype=float))
-    return panel[mask]
+    out = panel[mask].copy()
+    for c in cols:
+        out[c] = _clean_numeric(out, c).to_numpy()
+    return out
 
 
 def _nw_t(ics, lag=1):
@@ -146,7 +197,8 @@ def _ic_stats(panel, signal, periods):
 
 def ablate(panel: pd.DataFrame) -> dict:
     """Pooled + split-half (1-period embargo at boundary) per signal."""
-    if panel.empty:
+    panel = _valid_panel(panel, SIGNALS)
+    if panel is None or panel.empty:
         return {}
     periods = sorted(panel.period.unique())
     mid = periods[len(periods) // 2]
@@ -157,11 +209,14 @@ def ablate(panel: pd.DataFrame) -> dict:
         out[s] = {"pooled": _ic_stats(panel, s, periods),
                   "half1": _ic_stats(panel, s, h1),
                   "half2": _ic_stats(panel, s, h2),
-                  "n_obs": int(np.isfinite(pd.to_numeric(panel[s], errors="coerce")).sum())}
+                  "n_obs": int(np.isfinite(_clean_numeric(panel, s)).sum())}
     return out
 
 
 def confidence_buckets(panel: pd.DataFrame) -> dict:
+    panel = _valid_panel(panel, ["confidence", "fwd", "cost"])
+    if panel is None:
+        return {}
     sub = _finite_rows(panel, ["confidence", "fwd", "cost"]).copy()
     if sub.empty:
         return {}
@@ -184,7 +239,13 @@ def confidence_buckets(panel: pd.DataFrame) -> dict:
 
 def dsr_for(panel, signal="combined_ft", n_trials=40):
     """DSR on top-quintile period net returns, ~40 cumulative trials."""
-    periods = sorted(panel.period.unique()) if not panel.empty else []
+    if not _pos_int(n_trials, 1):
+        return {"periods": 0, "dsr": None, "note": "invalid n_trials"}
+    panel = _valid_panel(panel, [signal, "fwd", "cost"]) \
+        if isinstance(signal, str) else None
+    if panel is None:
+        return {"periods": 0, "dsr": None, "note": "invalid panel/signal"}
+    periods = sorted(panel.period.unique())
     port = []
     for per in periods:
         sub = _finite_rows(panel[panel.period == per], [signal, "fwd", "cost"])
