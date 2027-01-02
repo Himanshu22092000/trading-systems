@@ -37,14 +37,36 @@ ANALYST_BUY_AT, ANALYST_SELL_BELOW = 60, 45
 
 
 def _finite_score(value):
-    """Finite float score, else None (corrupt, never bullish)."""
-    if isinstance(value, bool):
+    """Finite float score, else None (corrupt, never bullish).
+
+    Real numbers only: a string "90" is corrupt data, not a score."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    try:
-        value = float(value)
-    except (TypeError, ValueError):
-        return None
+    value = float(value)
     return value if math.isfinite(value) else None
+
+
+def _vetoes(veto_reasons):
+    """Normalised veto list. A bare string is one veto; any other
+    corrupt truthy value is a veto too (fail closed, never clear)."""
+    if veto_reasons is None:
+        return []
+    if isinstance(veto_reasons, str):
+        return [veto_reasons] if veto_reasons else []
+    if isinstance(veto_reasons, (list, tuple)):
+        return [str(v) for v in veto_reasons if v]
+    return ["corrupt_veto_reasons"] if veto_reasons else []
+
+
+def _workers(workers, default):
+    return workers if isinstance(workers, int) \
+        and not isinstance(workers, bool) and workers > 0 else default
+
+
+def _timeout(timeout):
+    return timeout if isinstance(timeout, (int, float)) \
+        and not isinstance(timeout, bool) and math.isfinite(timeout) \
+        and timeout > 0 else None
 
 
 def vote(agent, pod, ticker, action, score, evidence, dissent_reason=None):
@@ -55,10 +77,8 @@ def vote(agent, pod, ticker, action, score, evidence, dissent_reason=None):
     if score is None:
         score = 50.0
     score = max(0.0, min(100.0, score))
-    try:
-        evidence = list(evidence or [])
-    except TypeError:
-        evidence = []
+    # A bare string is one note, not per-character evidence.
+    evidence = list(evidence) if isinstance(evidence, (list, tuple)) else []
     return {"agent": agent, "pod": pod, "ticker": ticker, "action": action,
             "score": round(score, 1),
             "confidence": int(round(abs(score - 50) * 2)),
@@ -129,11 +149,15 @@ def debate_vote(debate: dict, ticker: str) -> dict:
 
 
 def gatekeeper_vote(risk: dict, ticker: str, veto_reasons: list) -> dict:
-    approved = bool(risk.get("approved")) and not veto_reasons
+    risk = risk if isinstance(risk, dict) else {}
+    vetoes = _vetoes(veto_reasons)
+    # Supreme veto fails closed: only a real True approves, so a
+    # corrupt approved="false"/1 can never read as approval.
+    approved = risk.get("approved") is True and not vetoes
     return vote("risk_gatekeeper", "gatekeeper", ticker,
                 BUY if approved else HOLD, 80 if approved else 30,
                 [f"risk approved={risk.get('approved')}"],
-                None if approved else "veto: " + ",".join(veto_reasons or ["risk_not_approved"]))
+                None if approved else "veto: " + ",".join(vetoes or ["risk_not_approved"]))
 
 
 def _counts(votes):
@@ -154,9 +178,10 @@ def consensus(votes: list, veto_reasons: list = None) -> dict:
     Consensus confidence = mean vote score, minus dissent penalty
     (dispersion beyond sd 15, and 3 points per SELL vote), capped 85.
     """
-    veto_reasons = list(veto_reasons or [])
+    veto_reasons = _vetoes(veto_reasons)
     # Malformed votes cannot support a BUY; drop them, never crash.
-    votes = [dict(v) for v in (votes or []) if isinstance(v, dict)
+    votes = [dict(v) for v in (votes if isinstance(votes, (list, tuple))
+                               else []) if isinstance(v, dict)
              and v.get("action") in (BUY, HOLD, SELL, ABSTAIN)]
     for v in votes:
         v.setdefault("pod", ""); v.setdefault("agent", "")
@@ -186,9 +211,8 @@ def consensus(votes: list, veto_reasons: list = None) -> dict:
     quorum_met = all(quorum.values())
 
     active = [v for v in votes if v["action"] != ABSTAIN]
-    scores = [v["score"] for v in active
-              if isinstance(v["score"], (int, float))
-              and math.isfinite(v["score"])] or [50.0]
+    scores = [s for s in (_finite_score(v.get("score")) for v in active)
+              if s is not None] or [50.0]
     mean = statistics.mean(scores)
     dispersion = statistics.pstdev(scores) if len(scores) > 1 else 0.0
     sell_votes = _counts(active)[SELL]
@@ -220,8 +244,9 @@ def run_pods(tasks: dict, workers: int = 8, timeout: float = None) -> dict:
     leak into the output. A timed-out pod returns an Exception instance
     (the thread itself cannot be killed; it finishes in background and
     its result is discarded)."""
-    if not tasks:
+    if not isinstance(tasks, dict) or not tasks:
         return {}
+    workers, timeout = _workers(workers, 8), _timeout(timeout)
     out = {}
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(tasks)))) as ex:
         futs = {name: ex.submit(fn) for name, fn in tasks.items()}
@@ -241,8 +266,10 @@ def swarm_map(items: list, worker, workers: int = 10,
     pods by the caller). Returns list aligned with `items`; a failed or
     timed-out item yields an Exception instance in its slot instead of
     crashing the scan. Deterministic: slot order = input order."""
-    if not items:
+    if not isinstance(items, (list, tuple)) or not items:
         return []
+    items = list(items)
+    workers, timeout = _workers(workers, 10), _timeout(timeout)
     out = [None] * len(items)
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(items)))) as ex:
         futs = [ex.submit(worker, item) for item in items]
