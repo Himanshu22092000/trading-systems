@@ -24,21 +24,34 @@ from config import MARKETS
 MIN_ADTV = {k: v.min_adtv for k, v in MARKETS.items()}
 MIN_PRICE = {k: v.min_price for k, v in MARKETS.items()}
 
+def _real(v):
+    """Finite real number, or None. Bool/string are corrupt, not 1.0/parsed."""
+    import numbers
+    if isinstance(v, bool) or not isinstance(v, numbers.Real):
+        return None
+    f = float(v)
+    return f if math.isfinite(f) else None
+
 def stage1_eligible(tech: dict, pre_score, market: str, n_bars: int) -> bool:
     """Liquidity/price prefilter, fail closed on corrupt values.
 
     inf ADTV (inf volume) passed `>= floor` and took a shortlist slot
     on a high pre-score from the remaining fields; a non-finite
     pre-score also breaks the ranked/light sorts (NaN comparisons).
+    Bool/string values read as numbers (pre_score=True eligible),
+    an unknown market crashed on the floor lookup, and a string
+    n_bars crashed the comparison.
     """
-    try:
-        adtv, price, pre = float(tech["adtv"]), float(tech["price"]), \
-            float(pre_score)
-    except (KeyError, TypeError, ValueError):
+    import numbers
+    if not isinstance(tech, dict) or market not in MIN_ADTV:
         return False
-    return (math.isfinite(adtv) and math.isfinite(price)
-            and math.isfinite(pre)
-            and adtv >= MIN_ADTV[market] and price >= MIN_PRICE[market]
+    if isinstance(n_bars, bool) or not isinstance(n_bars, numbers.Integral):
+        return False
+    adtv, price, pre = _real(tech.get("adtv")), _real(tech.get("price")), \
+        _real(pre_score)
+    if adtv is None or price is None or pre is None:
+        return False
+    return (adtv >= MIN_ADTV[market] and price >= MIN_PRICE[market]
             and n_bars >= 60)
 
 def analyse(ticker: str, market: str, **kw) -> dict:
@@ -50,6 +63,20 @@ def scan(universe: list, market: str, shortlist_n: int = SHORTLIST_N,
     from agents.analysts import technical_analyst
     from core.indicators import technicals
     from core.calendar import is_market_open
+    # Fail closed on corrupt scan args: unknown market crashed on the
+    # config lookup, a bare-string universe iterated per character,
+    # negative shortlist_n silently dropped eligible names from the
+    # tail, and a non-dict stats crashed after the full scan ran.
+    import numbers
+    if market not in MARKETS or not isinstance(universe, (list, tuple)):
+        return []
+    for v in (shortlist_n, workers):
+        if isinstance(v, bool) or not isinstance(v, numbers.Integral) \
+                or v <= 0:
+            return []
+    if stats is not None and not isinstance(stats, dict):
+        stats = None
+    universe = list(universe)
     t0 = time.time()
     index_ticker = MARKETS[market].index_ticker
     frames = fetch_many(list(universe) + [index_ticker], workers=workers)
@@ -66,7 +93,8 @@ def scan(universe: list, market: str, shortlist_n: int = SHORTLIST_N,
             tech, fac = technicals(df), ts_factors(df)
             pre = technical_analyst(tech, fac)["score"]
             eligible = stage1_eligible(tech, pre, market, len(df))
-            if not (isinstance(pre, (int, float)) and math.isfinite(pre)):
+            if isinstance(pre, bool) or not (
+                    isinstance(pre, (int, float)) and math.isfinite(pre)):
                 pre = 0.0  # keep ranked/light sorts well-defined
             stage1[tk] = {"df": df, "tech": tech, "fac": fac,
                           "pre_score": pre, "eligible": eligible}
