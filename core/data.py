@@ -13,6 +13,15 @@ def _finite_num(v):
         return None
     return float(v) if math.isfinite(v) else None
 
+def _check_ticker(ticker):
+    """A corrupt ticker must never reach a cache path: "../" escaped the
+    cache dir (read AND write) in ohlcv/fundamentals/india_statements,
+    as already fixed for edgar_facts. Non-str crashed on .replace."""
+    if not isinstance(ticker, str) or not ticker or "/" in ticker \
+            or "\\" in ticker or ".." in ticker or "\x00" in ticker:
+        raise ValueError(f"corrupt ticker: {ticker!r}")
+    return ticker
+
 def _ticker_list(tickers):
     if isinstance(tickers, str):
         return [tickers] if tickers else []
@@ -63,6 +72,12 @@ def ohlcv(ticker: str, range_="1y", max_age_h=12, pace=True) -> pd.DataFrame:
     # 5y backtest request (bug found 25 Dec 2026). "_adj" suffix versions
     # the cache for dividend-adjusted OHLC; pre-fix unadjusted files are
     # orphaned, never silently reused.
+    _check_ticker(ticker)
+    # range_ also reaches the cache filename: "../../x" escaped too.
+    if not isinstance(range_, str) or not range_.isalnum():
+        raise ValueError(f"corrupt range: {range_!r}")
+    if _finite_num(max_age_h) is None:
+        max_age_h = 12
     suffix = "_adj" if range_ == "1y" else f"_{range_}_adj"
     path = os.path.join(CACHE, f"{ticker.replace('.','_')}{suffix}.csv")
     if os.path.exists(path) and time.time() - os.path.getmtime(path) < max_age_h*3600:
@@ -95,6 +110,9 @@ def ohlcv(ticker: str, range_="1y", max_age_h=12, pace=True) -> pd.DataFrame:
     return df
 
 def fundamentals(ticker: str, max_age_h=24, pace=True) -> dict:
+    _check_ticker(ticker)
+    if _finite_num(max_age_h) is None:
+        max_age_h = 24
     path = os.path.join(CACHE, f"{ticker.replace('.','_')}_info.json")
     if os.path.exists(path) and time.time() - os.path.getmtime(path) < max_age_h*3600:
         return json.load(open(path))
@@ -172,10 +190,7 @@ def cik_for(ticker: str):
 
 def edgar_facts(ticker: str, max_age_h=24*7) -> dict:
     """Raw companyfacts JSON, disk-cached a week (filings are quarterly)."""
-    # "../" in a ticker escaped the cache dir on the WRITE side too.
-    if not isinstance(ticker, str) or not ticker or "/" in ticker \
-            or "\\" in ticker or ".." in ticker or "\x00" in ticker:
-        raise ValueError(f"corrupt ticker: {ticker!r}")
+    _check_ticker(ticker)  # "../" escaped the cache dir on WRITE too
     path = os.path.join(CACHE, f"edgar_{ticker.replace('-','_')}.json")
     if os.path.exists(path) and time.time()-os.path.getmtime(path) < max_age_h*3600:
         return json.load(open(path))
@@ -372,6 +387,9 @@ def fundamentals_as_of(ticker: str, market: str, as_of: str, facts=None) -> dict
 def india_statements(ticker: str, max_age_h=24*7) -> dict:
     """{concept: {period_end_iso: value}} from Yahoo annual statements,
     disk-cached a week."""
+    _check_ticker(ticker)
+    if _finite_num(max_age_h) is None:
+        max_age_h = 24 * 7
     path = os.path.join(CACHE, f"in_stmt_{ticker.replace('.','_')}.json")
     if os.path.exists(path) and time.time()-os.path.getmtime(path) < max_age_h*3600:
         return json.load(open(path))

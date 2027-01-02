@@ -43,36 +43,50 @@ def technical_score(t: dict) -> float:
     # remaining comparisons, and a missing key crashed with KeyError.
     # Engine only vetoes a non-finite score, so a finite fake score
     # passed straight into confidence.
+    # Real numbers only: bool price=True scored 100, and a string price
+    # passed float() then crashed the comparisons below.
     try:
-        vals = [float(t[k]) for k in ("price", "ema20", "ema50", "ema200",
-                                      "rsi", "macd_hist", "volume_z")]
-    except (KeyError, TypeError, ValueError):
+        raw = [t[k] for k in ("price", "ema20", "ema50", "ema200",
+                              "rsi", "macd_hist", "volume_z")]
+    except (KeyError, TypeError):
         return 0.0
-    if not all(np.isfinite(vals)) or vals[0] <= 0:
+    if any(isinstance(v, bool) or not isinstance(v, (int, float, np.integer, np.floating))
+           for v in raw):
+        return 0.0
+    price, ema20, ema50, ema200, rsi_v, macd_hist, vol_z = (float(v) for v in raw)
+    if not all(np.isfinite([price, ema20, ema50, ema200, rsi_v, macd_hist, vol_z])) \
+            or price <= 0:
         return 0.0
     s = 50
-    if t["price"] > t["ema20"]: s += 10
-    if t["ema20"] > t["ema50"]: s += 10
-    if t["price"] > t["ema200"]: s += 10
-    if 45 <= t["rsi"] <= 65: s += 10
-    elif t["rsi"] > 75: s -= 10
-    elif t["rsi"] < 30: s -= 5
-    if t["macd_hist"] > 0: s += 10
-    if t["volume_z"] > 1: s += 5
+    if price > ema20: s += 10
+    if ema20 > ema50: s += 10
+    if price > ema200: s += 10
+    if 45 <= rsi_v <= 65: s += 10
+    elif rsi_v > 75: s -= 10
+    elif rsi_v < 30: s -= 5
+    if macd_hist > 0: s += 10
+    if vol_z > 1: s += 5
     return max(0, min(100, s))
 
 def fundamental_score(f: dict) -> tuple:
+    if not isinstance(f, dict):
+        # Present-but-corrupt container fails closed; {} (no data) stays 50.
+        return 0, ["invalid_fundamentals"]
     s, flags = 50, []
     def fin(v):
         # Non-finite (NaN/inf from yfinance) is missing data, not a signal:
         # NaN ROE used to score -10 and inf ROE +15 vs 0 when absent.
+        # Bool is corrupt too: returnOnEquity=True read as ROE 1.0 (+15).
+        if isinstance(v, bool):
+            return None
         try:
             return v if v is not None and np.isfinite(float(v)) else None
         except (TypeError, ValueError):
             return None
     roe, de, pm = fin(f.get("returnOnEquity")), fin(f.get("debtToEquity")), fin(f.get("profitMargins"))
     rg, pe, fcf = fin(f.get("revenueGrowth")), fin(f.get("trailingPE")), fin(f.get("freeCashflow"))
-    sector = (f.get("sector") or "").lower()
+    _sector = f.get("sector")
+    sector = _sector.lower() if isinstance(_sector, str) else ""
     is_fin = any(k in sector for k in ("financial", "bank"))
     if roe is not None: s += 15 if roe > 0.15 else (5 if roe > 0.08 else -10)
     if de is not None:
@@ -115,14 +129,21 @@ def is_earnings_within_48h(fund: dict, now_ts: float = None) -> bool:
     the earnings veto entirely. Missing/None stays False (no data)."""
     if not fund:
         return False
+    if not isinstance(fund, dict):
+        return True  # corrupt container: keep the veto, do not crash
     import time
-    try:
-        now = time.time() if now_ts is None else float(now_ts)
-    except (TypeError, ValueError):
+    if isinstance(now_ts, bool):
         now = float("nan")
+    else:
+        try:
+            now = time.time() if now_ts is None else float(now_ts)
+        except (TypeError, ValueError):
+            now = float("nan")
     for key in ("earningsTimestamp", "earningsTimestampStart"):
         ts = fund.get(key)
         if ts is not None:
+            if isinstance(ts, bool):
+                return True
             try:
                 ts = float(ts)
             except (TypeError, ValueError):

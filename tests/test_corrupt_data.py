@@ -61,6 +61,29 @@ def test_bare_string_tickers_and_corrupt_workers():
     assert data.fetch_many([], workers=0) == {}
     assert data.fundamentals_many([], workers="x") == {}
 
+def test_corrupt_ticker_never_escapes_cache():
+    # "../" ticker/range reached ohlcv/fundamentals/india_statements
+    # cache filenames (read + write); non-str crashed on .replace.
+    for bad in ("../x", "a/b", "a\\b", "", None, 5, b"X"):
+        for fn in (data.ohlcv, data.fundamentals, data.india_statements,
+                   data.edgar_facts):
+            try:
+                fn(bad)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError((fn.__name__, bad))
+    for bad_range in ("../../x", "1y/../x", "", None, 5):
+        try:
+            data.ohlcv("AAPL", range_=bad_range)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(bad_range)
+    # legit symbols still pass the guard (no fetch: guard only)
+    for ok in ("AAPL", "RELIANCE.NS", "^NSEI", "M&M.NS", "BRK-B"):
+        assert data._check_ticker(ok) == ok
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

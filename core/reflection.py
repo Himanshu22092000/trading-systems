@@ -23,10 +23,14 @@ def _config():
     return json.load(open(os.path.join(STATE, "strategy_config.json")))
 
 def closed_trades(market):
+    # Unknown/corrupt market abstains: non-strings crashed on .lower()
+    # and "../" escaped the data dir to read an arbitrary SQLite file.
+    if market not in ("IN", "US"):
+        return []
     path = os.path.join(ROOT, "data", f"paper_{market.lower()}.db")
     if not os.path.exists(path):
         return []
-    c = sqlite3.connect(path)
+    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
         rows = c.execute(
             "SELECT ticker,qty,entry,exit,opened,closed,reason,shadow "

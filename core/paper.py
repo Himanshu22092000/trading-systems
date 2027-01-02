@@ -210,21 +210,29 @@ def sync_signal_outcomes(data_dir=None):
         for idem, status, reason, net, qty, entry, exit_ in pc.execute(
                 "SELECT idem_key,status,reason,net_pnl,qty,entry,exit "
                 "FROM positions WHERE idem_key IS NOT NULL"):
+            # Corrupt rows abstain: a non-text idem_key crashed on
+            # .endswith, string qty/entry crashed the P&L fallback,
+            # and bool net_pnl read as a fake +1 win.
+            if not isinstance(idem, str) or not idem:
+                continue
             key = idem[:-7] if idem.endswith(":shadow") else idem
             position_keys.add(key)
             if status == "closed":
                 if reason in ("time", "expired"):
                     outcomes[key] = "expired"
                 else:
-                    pnl = net if net is not None else (
+                    def _num(v):
+                        return (isinstance(v, (int, float))
+                                and not isinstance(v, bool)
+                                and math.isfinite(v))
+                    # Present-but-corrupt net_pnl is unknown P&L,
+                    # never masked by the qty fallback.
+                    pnl = net if _num(net) else (
                         qty * (exit_ - entry)
-                        if None not in (qty, entry, exit_) else 0)
-                    # Corrupt P&L (inf stored in SQLite) must never
-                    # sync as a fake win.
-                    try:
-                        win = math.isfinite(float(pnl)) and pnl > 0
-                    except (TypeError, ValueError):
-                        win = False
+                        if net is None
+                        and all(_num(v) for v in (qty, entry, exit_))
+                        else 0)
+                    win = _num(pnl) and pnl > 0
                     outcomes[key] = "closed_win" if win else "closed_loss"
         pc.close()
     today = datetime.date.today().isoformat()
@@ -234,10 +242,11 @@ def sync_signal_outcomes(data_dir=None):
         # Deterministic recompute: closed position decides win/loss,
         # open position = open (corrects any earlier wrong expiry),
         # old signal with no position = expired, today's = open.
-        new = outcomes.get(idem)
+        new = outcomes.get(idem) if isinstance(idem, str) else None
         if new is None:
             new = "open" if (idem in position_keys
-                             or (ts or "")[:10] >= today) else "expired"
+                             or (ts[:10] if isinstance(ts, str)
+                                 else "") >= today) else "expired"
         if new and new != status:
             c.execute("UPDATE signals SET status=? WHERE id=?", (new, sid))
     c.commit()
