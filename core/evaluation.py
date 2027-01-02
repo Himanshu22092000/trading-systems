@@ -172,8 +172,13 @@ def random_entry_monte_carlo(df, n_trades, hold_days=20, runs=500, seed=42):
             or not isinstance(seed, int) or isinstance(seed, bool):
         return None  # negative counts faked a 0.0 luck benchmark
     try:
+        # numpy bool elements are not Python bool (type name "bool",
+        # not "bool_"), so a bool Close column read as price 1.0 and
+        # faked a 0.0 luck benchmark; check the dtype, as in setups.
+        if pd.api.types.is_bool_dtype(df.Close):
+            return None
         closes = df.Close.values
-    except AttributeError:
+    except (AttributeError, TypeError, ValueError):
         return None
     if len(closes) < hold_days + 210:
         return None
@@ -181,7 +186,7 @@ def random_entry_monte_carlo(df, n_trades, hold_days=20, runs=500, seed=42):
     # the luck benchmark must fail closed (None), like bootstrap_ci.
     try:
         if any(isinstance(c, (bool, str, bytes))
-               or type(c).__name__ == "bool_"
+               or type(c).__name__ in ("bool", "bool_")
                or not math.isfinite(float(c)) or float(c) <= 0
                for c in closes):
             return None
