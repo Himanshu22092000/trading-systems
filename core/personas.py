@@ -5,8 +5,10 @@ import math
 
 def _vote(name, score, why):
     # Fail closed: min(100, NaN) returns 100, a fake max-bullish vote.
-    if not isinstance(score, (int, float)) or not math.isfinite(score):
+    if isinstance(score, bool) or not isinstance(score, (int, float)) \
+            or not math.isfinite(score):
         score = 50
+    score = max(0, min(100, score))
     sig = "BUY" if score >= 65 else ("SELL" if score <= 35 else "HOLD")
     return {"agent": name, "signal": sig, "confidence": int(abs(score-50)*2),
             "score": round(score,1), "reasoning": why}
@@ -21,7 +23,11 @@ def _num(value):
 
 def buffett(fund: dict, fs: float):
     # Guard before min(100, s): min(100, NaN) returns 100.
-    s = fs if isinstance(fs, (int, float)) and math.isfinite(fs) else 50
+    # Bool/out-of-range fs is corrupt, not a real fundamental score:
+    # True read as score 1 (SELL, confidence 98), 1000 clamped to a
+    # fake max-bullish 100. Neutral base; fund bonuses still apply.
+    s = fs if not isinstance(fs, bool) and isinstance(fs, (int, float)) \
+        and math.isfinite(fs) and 0 <= fs <= 100 else 50
     fund = fund if isinstance(fund, dict) else {}
     roe = _num(fund.get("returnOnEquity"))
     de = _num(fund.get("debtToEquity"))
