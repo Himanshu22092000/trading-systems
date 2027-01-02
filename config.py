@@ -40,10 +40,13 @@ class MarketConfig:
         import math
         if not self.slippage_buckets:
             return self.slippage
-        try:
-            a = float(adtv)
-        except (TypeError, ValueError):
+        # Real numbers only: a string ADTV ("1e10") parsed by float()
+        # faked top liquidity and got the cheapest bucket, understating
+        # costs; bool is not a volume either.
+        if isinstance(adtv, bool) or not isinstance(adtv, (int, float)):
             a = float("nan")
+        else:
+            a = float(adtv)
         if not math.isfinite(a) or a <= 0:
             return max(v for _, v in self.slippage_buckets)
         for min_adtv, slip in self.slippage_buckets:
