@@ -137,13 +137,16 @@ def hist_confidence(f_score: float, t_score: float,
     same divergence penalty and confidence cap as live. debate_modifier is
     the live bull/bear tilt (committee-anchored); 0 = pre-swarm v2."""
     # Parity with live engine.confidence: non-finite fails closed at 0
-    # (NaN debate_modifier used to clamp to +10 here too).
-    try:
-        finite = all(math.isfinite(float(v)) for v in
-                     (f_score, t_score, debate_modifier))
-    except (TypeError, ValueError):
-        finite = False
-    if not finite:
+    # (NaN debate_modifier used to clamp to +10 here too). Bool/string
+    # scores crashed or read as numbers; scores outside 0-100 are
+    # corrupt, not evidence (1000/1000 faked capped confidence).
+    def _score(v):
+        return (isinstance(v, (int, float)) and not isinstance(v, bool)
+                and math.isfinite(v) and 0 <= v <= 100)
+    if not (_score(f_score) and _score(t_score)
+            and isinstance(debate_modifier, (int, float))
+            and not isinstance(debate_modifier, bool)
+            and math.isfinite(debate_modifier)):
         return 0
     raw = 0.54 * f_score + 0.46 * t_score
     div = abs(t_score - f_score)
@@ -213,6 +216,48 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
         raise ValueError(f"invalid cost_mult: {cost_mult!r}")
     if not math.isfinite(cost_mult) or cost_mult < 0:
         raise ValueError(f"invalid cost_mult: {cost_mult!r}")
+    # Corrupt params fail closed: scan_step<=0 looped forever,
+    # hold_days<=0 exited before entry and rewound the scan, bool
+    # entry_conf read as a 1-point bar, inflated fundamental_score
+    # faked the fundamental gate, NaN max_extension/trail_atr
+    # silently disabled their filters, unknown modes ran a different
+    # system than the result label claimed.
+    def _pos_int(v):
+        return isinstance(v, int) and not isinstance(v, bool) and v > 0
+    def _real(v, lo=None, hi=None):
+        return (isinstance(v, (int, float)) and not isinstance(v, bool)
+                and math.isfinite(v)
+                and (lo is None or v >= lo) and (hi is None or v <= hi))
+    bad = (
+        market not in _MARKETS
+        or not _pos_int(scan_step) or not _pos_int(hold_days)
+        or not _pos_int(regime_ema)
+        or not _real(entry_conf, 0, 100)
+        or not (fundamental_score is None
+                or _real(fundamental_score, 0, 100))
+        or not (max_extension is None or _real(max_extension, 0))
+        or not _real(trail_atr, 0) or not _real(trail_activate_r, 0)
+        or not _real(target_r_floor, 0)
+        or not (target_r_cap is None
+                or (_real(target_r_cap, 0)
+                    and target_r_cap >= target_r_floor))
+        or not (time_stop_bars is None
+                or (isinstance(time_stop_bars, int)
+                    and not isinstance(time_stop_bars, bool)
+                    and time_stop_bars >= 0))
+        or not (signal_start is None or isinstance(signal_start, str)
+                or (isinstance(signal_start, int)
+                    and not isinstance(signal_start, bool)
+                    and signal_start >= 0))
+        or factor_mode not in ("live", "indicator_only", "factor_only",
+                               "with_dist52", "no_momentum")
+        or stop_mode not in ("live_support", "atr2")
+        or india_f_mode not in ("pit_lagged", "proxy")
+        or not (exit_variant is None
+                or exit_variant in ("trail_only", "full_target",
+                                    "partial")))
+    if bad:
+        raise ValueError("invalid backtest parameters")
     if legacy:
         fundamental_score, entry_conf, breakout_zone = 70, 72, True
         max_extension, trail_atr, hold_days = None, 2.0, 60
@@ -370,6 +415,12 @@ def backtest(df: pd.DataFrame, ticker: str, market: str,
 from .metrics import trade_metrics, equity_metrics
 
 def walk_forward_splits(n_bars, train=252, test=63, step=63):
+    # step<=0 looped forever; corrupt sizes crashed or made empty folds.
+    if not (isinstance(n_bars, int) and not isinstance(n_bars, bool)
+            and n_bars >= 0
+            and all(isinstance(v, int) and not isinstance(v, bool)
+                    and v > 0 for v in (train, test, step))):
+        raise ValueError("invalid walk_forward_splits parameters")
     splits, start = [], train
     while start + 20 <= n_bars:
         splits.append((start, min(start + test, n_bars)))
