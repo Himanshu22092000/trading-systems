@@ -11,9 +11,16 @@ import numpy as np
 
 def _as_float_array(values):
     try:
-        return np.asarray(values, dtype=float)
+        raw = np.asarray(values)
     except (TypeError, ValueError):
         return None
+    if raw.dtype.kind not in "iuf":
+        # Bool/string/object entries are corrupt, not numbers: float()
+        # parsing read True as a 1.0 return (turbulence 0.0, gate open)
+        # and "200" closes as a bull regime. NaN poisons every gate
+        # closed via the isfinite checks instead.
+        return np.full(raw.shape, np.nan) if raw.shape else None
+    return raw.astype(float)
 
 def turbulence_index(returns: np.ndarray, lookback=252) -> float:
     """returns: (days x assets). Uses all but last row as history."""
@@ -58,8 +65,10 @@ def turbulence_gate(returns: np.ndarray, threshold=None) -> dict:
     if threshold is not None:
         # A NaN/inf threshold compares False against any turbulence,
         # failing OPEN; a negative one is not a real stress bound.
-        if isinstance(threshold, bool):
-            threshold = float("nan")  # bool is not a real stress bound
+        if isinstance(threshold, (bool, str)):
+            # bool/string is not a real stress bound ("100000" parsed
+            # by float() set a threshold nothing could ever breach)
+            threshold = float("nan")
         try:
             threshold = float(threshold)
         except (TypeError, ValueError):
