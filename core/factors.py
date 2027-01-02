@@ -44,12 +44,11 @@ def factor_score(f: dict, variant: str = "live") -> float:
     def fin(key):
         # Non-finite factor = missing data, scored neutral. NaN momentum
         # used to clamp to the maximum bonus (min(15, NaN) keeps 15):
-        # NaN/NaN scored 75 vs 50 for genuinely flat momentum.
-        try:
-            v = float(f[key])
-        except (TypeError, ValueError, KeyError):
+        # NaN/NaN scored 75 vs 50 for genuinely flat momentum. Bool too:
+        # momentum True read as +100% and faked the same max-bonus 75.
+        if not isinstance(f, dict):
             return None
-        return v if np.isfinite(v) else None
+        return _finite_or_none(f.get(key))
     s = 50
     if variant != "no_momentum":
         m60, m20 = fin("momentum_60d"), fin("momentum_20d")
@@ -65,6 +64,10 @@ def factor_score(f: dict, variant: str = "live") -> float:
     return max(0, min(100, s))
 
 def _finite_or_none(v):
+    # Bool is corrupt, not 1.0: trailingPE True gave earnings yield 1.0
+    # (top value rank), ROE True quality 1.0, momentum True max bonus.
+    if isinstance(v, (bool, np.bool_)):
+        return None
     try:
         v = float(v)
     except (TypeError, ValueError):
@@ -76,6 +79,8 @@ def fundamental_factors(fund: dict) -> dict:
     # inf ROE used to poison composite_rank for every ticker (all
     # NaN), -inf leverage / inf growth leaked through, log of a
     # negative market cap gave NaN.
+    if not isinstance(fund, dict):
+        fund = {}
     pe = _finite_or_none(fund.get("trailingPE"))
     roe = _finite_or_none(fund.get("returnOnEquity"))
     de = _finite_or_none(fund.get("debtToEquity"))
@@ -91,10 +96,14 @@ def fundamental_factors(fund: dict) -> dict:
     }
 
 def _finite_series(values: dict) -> pd.Series:
-    return pd.Series({k: v for k, v in values.items()
+    if not isinstance(values, dict):
+        return pd.Series(dtype=float)
+    return pd.Series({k: float(v) for k, v in values.items()
                       if _finite_or_none(v) is not None}, dtype=float)
 
 def zscores(values: dict) -> dict:
+    if not isinstance(values, dict):
+        return {}
     xs = _finite_series(values)
     if len(xs) < 3 or xs.std() == 0:
         return {k: 0.0 for k in values}
@@ -106,6 +115,8 @@ def zscores(values: dict) -> dict:
 
 def rank_scores(values: dict) -> dict:
     # inf previously ranked top (100.0); non-finite = missing = neutral 50.
+    if not isinstance(values, dict):
+        return {}
     xs = _finite_series(values)
     if xs.empty:
         return {k: 50.0 for k in values}
@@ -119,15 +130,27 @@ COMPOSITE_WEIGHTS = {
 }
 
 def composite_rank(per_ticker: dict) -> dict:
+    if not isinstance(per_ticker, dict):
+        return {}
     tickers = list(per_ticker)
     total = {t: 0.0 for t in tickers}
     for fname, w in COMPOSITE_WEIGHTS.items():
-        zs = zscores({t: per_ticker[t].get(fname) for t in tickers})
+        zs = zscores({t: (per_ticker[t].get(fname)
+                          if isinstance(per_ticker[t], dict) else None)
+                      for t in tickers})
         for t in tickers:
             total[t] += w * zs[t]
     return rank_scores(total)
 
 def information_coefficient(factor_values: dict, forward_returns: dict):
+    if not isinstance(factor_values, dict) or \
+            not isinstance(forward_returns, dict):
+        return None
+    # Bool entries are corrupt, not 1.0 evidence for/against a factor.
+    factor_values = {k: v for k, v in factor_values.items()
+                     if _finite_or_none(v) is not None}
+    forward_returns = {k: v for k, v in forward_returns.items()
+                       if _finite_or_none(v) is not None}
     df = pd.DataFrame({"f": factor_values, "r": forward_returns})
     df = df.replace([np.inf, -np.inf], np.nan).dropna()
     if len(df) < 8:
